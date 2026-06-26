@@ -1,0 +1,1 @@
+// Save/load full session state (JSON)
