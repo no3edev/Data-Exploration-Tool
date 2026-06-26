@@ -1,0 +1,25 @@
+docs/
+
+# Local history for Visual Studio Code
+.history/
+
+.env
+
+
+# Log files
+*.log
+*.pid
+
+# VS Code settings and cache files
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+!.vscode/snippets/
+
+# Local Workspace settings
+.code-workspace
+
+# Crash dumps
+diagnostic.data
