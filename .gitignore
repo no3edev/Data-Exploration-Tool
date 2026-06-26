@@ -5,11 +5,6 @@ docs/
 
 .env
 
-
-# Log files
-*.log
-*.pid
-
 # VS Code settings and cache files
 .vscode/*
 !.vscode/settings.json
