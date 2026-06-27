@@ -1,0 +1,677 @@
+/**
+ * Explorer.js — Channel Explorer page coordinator
+ *
+ * Mounts the full explorer layout and wires all sub-components together:
+ *
+ *   Left panel:
+ *     DateRangePicker  → triggers data load on RANGE_CHANGE
+ *     AnalysisPanel    → runs analysis on LAYER_TOGGLE / LAYER_PARAMS
+ *     Annotation list  → opens AnnotationEditor on add/edit
+ *     Session controls → save / load / reset / export
+ *
+ *   Main area:
+ *     ChartEngine      → primary data + overlay layers
+ *     Brush            → overview timeline
+ *     Tooltip          → synchronized cursor
+ *     Annotations      → marker rendering
+ *     MinMaxMarkers    → visible range min/max lines
+ *
+ *   Status bar:
+ *     StatsPanel       → live visible-range statistics
+ *
+ * Data flow:
+ *   RANGE_CHANGE → loadRange() → chart.setData() → runAll() → chart.setLayer()
+ *   LAYER_TOGGLE / LAYER_PARAMS → runAll() → chart.setLayer() / removeLayer()
+ *   ANNOTATION_ADD / DELETE → annotations array → Annotations.setAnnotations()
+ *   ZOOM_RESET → DateRangePicker.setPreset() (re-emits RANGE_CHANGE)
+ *
+ * Usage:
+ *   const explorer = new Explorer(containerEl, { channelId, fieldNo });
+ *   explorer.destroy();
+ */
+
+import { ChartEngine }       from '../chart/ChartEngine.js';
+import { Brush }             from '../chart/Brush.js';
+import { Tooltip }           from '../chart/Tooltip.js';
+import { Annotations }       from '../chart/Annotations.js';
+import { MinMaxMarkers }     from '../chart/MinMaxMarkers.js';
+
+import { DateRangePicker }   from './DateRangePicker.js';
+import { AnalysisPanel }     from './AnalysisPanel.js';
+import { AnnotationEditor }  from './AnnotationEditor.js';
+import { StatsPanel }        from './StatsPanel.js';
+
+import { loadRange, getChannelInfo } from '../data/thingspeak.js';
+import { saveSession, loadSession,
+         clearSession, exportJSON,
+         defaultState }              from '../data/session.js';
+import { run, runAll,
+         list as listModules }       from '../analysis/registry.js';
+
+import { events, EVENTS }   from '../utils/events.js';
+import { el, div, btn,
+         listen, setVisible } from '../utils/dom.js';
+import { formatWithUnit }    from '../utils/format.js';
+import { CHANNELS }          from '../config.js';
+
+// ── Layout heights ─────────────────────────────────────────────────────────────
+
+const BRUSH_HEIGHT = 80;   // px reserved for the overview timeline
+
+export class Explorer {
+  /**
+   * @param {HTMLElement} containerEl  The #view div
+   * @param {object}      opts
+   * @param {number}      opts.channelId
+   * @param {number}      opts.fieldNo
+   */
+  constructor(containerEl, opts) {
+    this._container = containerEl;
+    this._channelId = Number(opts.channelId);
+    this._fieldNo   = Number(opts.fieldNo)   || 1;
+
+    // Look up channel config
+    this._channelCfg = CHANNELS.find(
+      (c) => c.id === this._channelId && c.field === this._fieldNo
+    ) ?? { id: this._channelId, field: this._fieldNo, label: `Channel ${this._channelId}`, unit: '' };
+
+    // State
+    this._samples      = [];      // raw loaded samples
+    this._annotations  = [];
+    this._channelInfo  = null;
+    this._loading      = false;
+    this._cleanups     = [];
+
+    // Sub-components (set in _mountComponents)
+    this._chart        = null;
+    this._brush        = null;
+    this._tooltip      = null;
+    this._annRenderer  = null;
+    this._minMax       = null;
+    this._rangePicker  = null;
+    this._analysisPanel = null;
+    this._annEditor    = null;
+    this._statsPanel   = null;
+
+    this._buildLayout();
+    this._mountComponents();
+    this._attachBusListeners();
+    this._tryRestoreSession();
+
+    // Fetch channel metadata (non-blocking)
+    this._loadChannelInfo();
+  }
+
+  // ── Public API ─────────────────────────────────────────────────────────────
+
+  destroy() {
+    this._cleanups.forEach((fn) => fn());
+    this._cleanups = [];
+
+    this._chart?.destroy();
+    this._brush?.destroy();
+    this._tooltip?.destroy();
+    this._annRenderer?.destroy();
+    this._minMax?.destroy();
+    this._rangePicker?.destroy();
+    this._analysisPanel?.destroy();
+    this._annEditor?.destroy();
+    this._statsPanel?.destroy();
+
+    this._container.innerHTML = '';
+  }
+
+  // ── Layout ─────────────────────────────────────────────────────────────────
+
+  _buildLayout() {
+    this._container.innerHTML = '';
+    this._container.className  = 'explorer-root';
+
+    // ── Left panel ─────────────────────────────────────────────────────────────
+    const panel = div('panel', { attrs: { id: 'panel' } });
+
+    // Panel close button (mobile)
+    const closeBtn = btn('✕', { cls: 'panel-close-btn', attrs: { id: 'panel-close' } });
+    this._cleanups.push(listen(closeBtn, 'click', () => this._closePanel()));
+    panel.appendChild(closeBtn);
+
+    // Back to dashboard
+    const backBtn = btn('← Dashboard', { cls: 'tbtn explorer-back-btn' });
+    this._cleanups.push(
+      listen(backBtn, 'click', () => { location.hash = '#dashboard'; })
+    );
+    panel.appendChild(backBtn);
+
+    // Channel title
+    panel.appendChild(el('div', {
+      cls:  'psec-label explorer-channel-title',
+      text: this._channelCfg.label,
+    }));
+
+    // Date range section
+    const rangeSection = div('psec');
+    rangeSection.appendChild(el('span', { cls: 'psec-label', text: 'Date range' }));
+    this._rangePickerEl = div('range-picker-mount');
+    rangeSection.appendChild(this._rangePickerEl);
+    panel.appendChild(rangeSection);
+
+    // Analysis section
+    const analysisSection = div('psec');
+    analysisSection.appendChild(el('span', { cls: 'psec-label', text: 'Analysis' }));
+    this._analysisPanelEl = div('analysis-panel-mount');
+    analysisSection.appendChild(this._analysisPanelEl);
+    panel.appendChild(analysisSection);
+
+    // Min/Max toggle
+    const mmRow = div('psec explorer-toggle-row');
+    const mmCheck = el('input', { attrs: { type: 'checkbox', id: 'mm-toggle' } });
+    const mmLabel = el('label', { attrs: { for: 'mm-toggle' }, text: 'Min / Max markers' });
+    this._cleanups.push(
+      listen(mmCheck, 'change', () => this._minMax?.setEnabled(mmCheck.checked))
+    );
+    mmRow.appendChild(mmCheck);
+    mmRow.appendChild(mmLabel);
+    panel.appendChild(mmRow);
+
+    // Annotations section
+    const annSection = div('psec');
+    annSection.appendChild(el('span', { cls: 'psec-label', text: 'Annotations' }));
+    const annBtns = div('explorer-ann-btns');
+    const addAnnBtn = btn('+ Add', { cls: 'tbtn' });
+    this._cleanups.push(
+      listen(addAnnBtn, 'click', () => {
+        const cursorT = this._lastCursorT ?? new Date();
+        this._annEditor.open({ t: cursorT });
+      })
+    );
+    annBtns.appendChild(addAnnBtn);
+    annSection.appendChild(annBtns);
+    this._annListEl = div('ann-list');
+    annSection.appendChild(this._annListEl);
+    panel.appendChild(annSection);
+
+    // Session controls
+    const sessionSection = div('psec');
+    sessionSection.appendChild(el('span', { cls: 'psec-label', text: 'Session' }));
+    const sessionBtns = div('explorer-session-btns');
+
+    const saveBtn   = btn('Save',   { cls: 'tbtn' });
+    const loadBtn   = btn('Load',   { cls: 'tbtn' });
+    const resetBtn  = btn('Reset',  { cls: 'tbtn' });
+    const exportBtn = btn('Export JSON', { cls: 'tbtn' });
+
+    this._cleanups.push(
+      listen(saveBtn,   'click', () => this._saveSession()),
+      listen(loadBtn,   'click', () => this._loadSavedSession()),
+      listen(resetBtn,  'click', () => this._resetSession()),
+      listen(exportBtn, 'click', () => this._exportJSON()),
+    );
+
+    [saveBtn, loadBtn, resetBtn, exportBtn].forEach((b) => sessionBtns.appendChild(b));
+    sessionSection.appendChild(sessionBtns);
+    this._sessionStatusEl = el('p', { cls: 'explorer-session-status' });
+    sessionSection.appendChild(this._sessionStatusEl);
+    panel.appendChild(sessionSection);
+
+    // ── Main area ──────────────────────────────────────────────────────────────
+    const mainArea = div('explorer-main');
+
+    // Loading indicator
+    this._loadingEl = div('explorer-loading');
+    this._loadingEl.textContent = 'Loading…';
+    this._loadingEl.style.display = 'none';
+    mainArea.appendChild(this._loadingEl);
+
+    // Chart wrapper (flex-grows to fill)
+    this._chartWrap = div('explorer-chart-wrap');
+    mainArea.appendChild(this._chartWrap);
+
+    // Brush wrapper (fixed height)
+    this._brushWrap = div('explorer-brush-wrap');
+    this._brushWrap.style.height = BRUSH_HEIGHT + 'px';
+    mainArea.appendChild(this._brushWrap);
+
+    // ── Panel backdrop (mobile) ────────────────────────────────────────────────
+    const backdrop = div('', { attrs: { id: 'panel-backdrop' } });
+    this._cleanups.push(listen(backdrop, 'click', () => this._closePanel()));
+
+    // ── Assemble ───────────────────────────────────────────────────────────────
+    this._container.appendChild(backdrop);
+    this._container.appendChild(panel);
+    this._container.appendChild(mainArea);
+    this._panelEl = panel;
+
+    // Menu toggle (topbar hamburger) — wire to this panel
+    const menuToggle = document.querySelector('#menu-toggle');
+    if (menuToggle) {
+      this._cleanups.push(
+        listen(menuToggle, 'click', () => this._togglePanel())
+      );
+    }
+  }
+
+  // ── Component mounting ─────────────────────────────────────────────────────
+
+  _mountComponents() {
+    const unit  = this._channelCfg.unit;
+    const label = this._channelCfg.label;
+
+    // Chart engine
+    this._chart = new ChartEngine(this._chartWrap, {
+      xLabel: 'Time',
+      yLabel: label + (unit ? ` (${unit})` : ''),
+      unit,
+    });
+
+    // Overview brush
+    this._brush = new Brush(this._brushWrap, this._chart);
+
+    // Tooltip
+    this._tooltip = new Tooltip(this._chart, this._chartWrap, { unit, label });
+
+    // Annotation renderer
+    this._annRenderer = new Annotations(this._chart, {
+      onEdit:   (ann)  => this._annEditor.open(ann),
+      onDelete: (id)   => this._deleteAnnotation(id),
+    });
+
+    // Min/max markers
+    this._minMax = new MinMaxMarkers(this._chart, { unit });
+
+    // Date range picker
+    this._rangePicker = new DateRangePicker(this._rangePickerEl, {
+      defaultPreset: '24h',
+    });
+
+    // Analysis panel
+    this._analysisPanel = new AnalysisPanel(this._analysisPanelEl);
+
+    // Annotation editor (singleton, opened on demand)
+    this._annEditor = new AnnotationEditor();
+
+    // Stats panel
+    this._statsPanel = new StatsPanel(this._chart, { unit });
+
+    // Resize observer — rebuild chart + brush on container resize
+    this._ro = new ResizeObserver(() => {
+      this._chart?.resize();
+      this._brush?.resize();
+      this._annRenderer?.resize();
+      this._minMax?.resize();
+    });
+    this._ro.observe(this._chartWrap);
+    this._cleanups.push(() => this._ro.disconnect());
+  }
+
+  // ── Bus listeners ──────────────────────────────────────────────────────────
+
+  _attachBusListeners() {
+    this._cleanups.push(
+      // Date range changed → load data
+      events.on(EVENTS.RANGE_CHANGE, ({ start, end, preset }) => {
+        this._loadData(start, end);
+      }),
+
+      // Analysis layer toggled
+      events.on(EVENTS.LAYER_TOGGLE, ({ id, enabled, params }) => {
+        this._onLayerChange(id, enabled, params);
+      }),
+
+      // Analysis layer params changed
+      events.on(EVENTS.LAYER_PARAMS, ({ id, params }) => {
+        const state = this._analysisPanel?.getLayerState();
+        if (state?.[id]) {
+          this._onLayerChange(id, state[id].enabled, params);
+        }
+      }),
+
+      // Annotation add / edit
+      events.on(EVENTS.ANNOTATION_ADD, ({ annotation }) => {
+        this._upsertAnnotation(annotation);
+      }),
+
+      // Annotation delete
+      events.on(EVENTS.ANNOTATION_DELETE, ({ id }) => {
+        this._deleteAnnotation(id);
+      }),
+
+      // Track cursor timestamp for "Add annotation" button default
+      events.on(EVENTS.CURSOR_MOVE, ({ t }) => {
+        this._lastCursorT = t;
+      }),
+
+      // Raw data series visibility toggle
+      events.on(EVENTS.RAW_DATA_TOGGLE, ({ visible }) => {
+        this._chart?.setDataVisible(visible);
+      }),
+    );
+  }
+
+  // ── Data loading ───────────────────────────────────────────────────────────
+
+  async _loadData(start, end) {
+    if (this._loading) return;
+    this._loading = true;
+    setVisible(this._loadingEl, true);
+
+    try {
+      const samples = await loadRange(
+        this._channelId,
+        this._fieldNo,
+        start ?? new Date(Date.now() - 86_400_000),
+        end   ?? new Date(),
+        { apiKey: this._channelCfg.apiKey ?? '' }
+      );
+
+      this._samples = samples;
+      this._chart.setData(samples);
+      this._brush.setData(samples);
+      this._minMax.setData(samples);
+      this._statsPanel.setData(samples);
+      this._tooltip.setLayers(this._buildLayerMap());
+
+      // Re-run all active analysis layers on new data
+      this._runActiveAnalysis();
+
+    } catch (err) {
+      this._showSessionStatus(`Load failed: ${err.message}`, 'error');
+    } finally {
+      this._loading = false;
+      setVisible(this._loadingEl, false);
+    }
+  }
+
+  async _loadChannelInfo() {
+    try {
+      this._channelInfo = await getChannelInfo(
+        this._channelId,
+        this._channelCfg.apiKey ?? ''
+      );
+    } catch (_) {
+      // Non-critical — export will use cfg label as fallback
+    }
+  }
+
+  // ── Analysis ───────────────────────────────────────────────────────────────
+
+  _onLayerChange(id, enabled, params) {
+    if (!enabled) {
+      this._chart.removeLayer(id);
+      this._tooltip.setLayers(this._buildLayerMap());
+      return;
+    }
+    if (!this._samples.length) return;
+
+    try {
+      const overlay = run(id, this._samples, params);
+      const mod     = listModules().find((m) => m.id === id);
+      this._chart.setLayer(id, overlay, {
+        color: mod?.color ?? '#f5a623',
+        dash:  mod?.dash  ?? '',
+        label: mod?.label ?? id,
+      });
+      this._tooltip.setLayers(this._buildLayerMap());
+    } catch (err) {
+      console.warn(`[Explorer] Analysis "${id}" failed:`, err.message);
+    }
+  }
+
+  _runActiveAnalysis() {
+    if (!this._samples.length) return;
+    const state    = this._analysisPanel?.getLayerState() ?? {};
+    const active   = Object.entries(state)
+      .filter(([, s]) => s.enabled)
+      .map(([id]) => id);
+
+    if (!active.length) return;
+
+    const paramMap = Object.fromEntries(
+      active.map((id) => [id, state[id].params])
+    );
+
+    const results = runAll(active, this._samples, paramMap);
+    const modules = listModules();
+
+    for (const [id, overlay] of Object.entries(results)) {
+      const mod = modules.find((m) => m.id === id);
+      this._chart.setLayer(id, overlay, {
+        color: mod?.color ?? '#f5a623',
+        dash:  mod?.dash  ?? '',
+        label: mod?.label ?? id,
+      });
+    }
+    this._tooltip.setLayers(this._buildLayerMap());
+  }
+
+  /**
+   * Build the layer map structure Tooltip expects.
+   * { [id]: { samples, color, label, enabled } }
+   */
+  _buildLayerMap() {
+    const state   = this._analysisPanel?.getLayerState() ?? {};
+    const modules = listModules();
+    const map     = {};
+    for (const mod of modules) {
+      const s = state[mod.id];
+      if (!s?.enabled) continue;
+      map[mod.id] = {
+        samples: this._chart._layers.get(mod.id)?.samples ?? [],
+        color:   mod.color,
+        label:   mod.label,
+        enabled: true,
+      };
+    }
+    return map;
+  }
+
+  // ── Annotations ────────────────────────────────────────────────────────────
+
+  _upsertAnnotation(annotation) {
+    this._annotations = this._annotations.filter((a) => a.id !== annotation.id);
+    this._annotations.push(annotation);
+    this._annRenderer.setAnnotations(this._annotations);
+    this._renderAnnotationList();
+  }
+
+  _deleteAnnotation(id) {
+    this._annotations = this._annotations.filter((a) => a.id !== id);
+    this._annRenderer.setAnnotations(this._annotations);
+    this._renderAnnotationList();
+  }
+
+  _renderAnnotationList() {
+    this._annListEl.innerHTML = '';
+    if (this._annotations.length === 0) {
+      this._annListEl.appendChild(
+        el('p', { cls: 'ann-list-empty', text: 'No annotations yet.' })
+      );
+      return;
+    }
+
+    // Sort by timestamp ascending
+    const sorted = [...this._annotations].sort((a, b) => a.t - b.t);
+
+    sorted.forEach((ann) => {
+      const row  = div('ann-list-row');
+      const dot  = el('span', {
+        cls:   'ann-list-dot',
+        style: { background: ann.color },
+      });
+      const info = div('ann-list-info');
+      info.appendChild(el('span', { cls: 'ann-list-label', text: ann.label }));
+      info.appendChild(el('span', {
+        cls:  'ann-list-cat',
+        text: ann.category,
+      }));
+
+      const editBtn = btn('Edit', { cls: 'pibtn' });
+      this._cleanups.push(
+        listen(editBtn, 'click', () => this._annEditor.open({ ...ann }))
+      );
+
+      row.appendChild(dot);
+      row.appendChild(info);
+      row.appendChild(editBtn);
+      this._annListEl.appendChild(row);
+    });
+  }
+
+  // ── Session ────────────────────────────────────────────────────────────────
+
+  _buildSessionState() {
+    const xs = this._chart?.getXScale();
+    return {
+      channelId:      this._channelId,
+      fieldNo:        this._fieldNo,
+      dateRange:      this._rangePicker?.getRange() ?? defaultState().dateRange,
+      analysisLayers: Object.entries(this._analysisPanel?.getLayerState() ?? {})
+        .map(([id, s]) => ({ id, ...s })),
+      annotations:    this._annotations,
+      zoomTransform:  this._chart?._ztX
+        ? { k: this._chart._ztX.k, x: this._chart._ztX.x, y: this._chart._ztX.y }
+        : null,
+      rawDataVisible: this._analysisPanel?.getRawDataVisible() ?? true,
+      displayMode:    'realtime',
+    };
+  }
+
+  _saveSession() {
+    const ok = saveSession(this._buildSessionState());
+    this._showSessionStatus(ok ? 'Session saved.' : 'Save failed (storage full?)', ok ? 'ok' : 'error');
+  }
+
+  _loadSavedSession() {
+    const state = loadSession();
+    if (!state) {
+      this._showSessionStatus('No saved session found.', 'error');
+      return;
+    }
+    this._applySession(state);
+    this._showSessionStatus('Session restored.', 'ok');
+  }
+
+  _tryRestoreSession() {
+    // Silently try to restore on mount — does not show status message
+    const state = loadSession();
+    if (state && state.channelId === this._channelId && state.fieldNo === this._fieldNo) {
+      this._applySession(state);
+    }
+  }
+
+  _applySession(state) {
+    // Annotations
+    this._annotations = state.annotations ?? [];
+    this._annRenderer.setAnnotations(this._annotations);
+    this._renderAnnotationList();
+
+    // Analysis layers
+    if (state.analysisLayers?.length) {
+      const layerMap = Object.fromEntries(
+        state.analysisLayers.map((l) => [l.id, { enabled: l.enabled, params: l.params }])
+      );
+      this._analysisPanel.setLayerState(layerMap);
+    }
+
+    // Raw data visibility
+    if (state.rawDataVisible === false) {
+      this._analysisPanel?.setRawDataVisible(false);
+      this._chart?.setDataVisible(false);
+    }
+
+    // Date range — emit RANGE_CHANGE which triggers data load
+    if (state.dateRange?.preset) {
+      this._rangePicker.setPreset(state.dateRange.preset);
+    } else if (state.dateRange?.start && state.dateRange?.end) {
+      this._rangePicker.setCustomRange(
+        new Date(state.dateRange.start),
+        new Date(state.dateRange.end)
+      );
+    }
+  }
+
+  _resetSession() {
+    clearSession();
+    this._annotations = [];
+    this._annRenderer.setAnnotations([]);
+    this._renderAnnotationList();
+    this._analysisPanel.setLayerState({});
+    this._analysisPanel.setRawDataVisible(true);
+    this._chart.clearLayers();
+    this._chart.setDataVisible(true);
+    this._rangePicker.setPreset('24h');
+    this._showSessionStatus('Session reset.', 'ok');
+  }
+
+  _exportJSON() {
+    const xs       = this._chart?.getXScale();
+    const xDomain  = xs?.domain() ?? [null, null];
+    const visible  = xDomain[0] && xDomain[1]
+      ? this._samples.filter((d) => d.t >= xDomain[0] && d.t <= xDomain[1])
+      : this._samples;
+
+    // Build stats for visible range
+    let min = Infinity, max = -Infinity, sum = 0;
+    for (const d of visible) {
+      if (d.v < min) min = d.v;
+      if (d.v > max) max = d.v;
+      sum += d.v;
+    }
+    const mean   = visible.length ? sum / visible.length : 0;
+    let   m2     = 0;
+    for (const d of visible) { const delta = d.v - mean; m2 += delta * delta; }
+    const stddev = visible.length > 1 ? Math.sqrt(m2 / visible.length) : 0;
+
+    // Build analysis layers map for export
+    const state   = this._analysisPanel?.getLayerState() ?? {};
+    const modules = listModules();
+    const layersForExport = {};
+    for (const mod of modules) {
+      const s = state[mod.id];
+      if (!s) continue;
+      layersForExport[mod.id] = {
+        label:   mod.label,
+        params:  s.params,
+        enabled: s.enabled,
+        samples: s.enabled ? (this._chart._layers.get(mod.id)?.samples ?? []) : [],
+      };
+    }
+
+    exportJSON({
+      channelInfo:    this._channelInfo ?? { id: this._channelId, name: this._channelCfg.label, fields: {} },
+      fieldNo:        this._fieldNo,
+      dateRange:      this._rangePicker?.getRange(),
+      rawSamples:     this._samples,
+      visibleSamples: visible,
+      analysisLayers: layersForExport,
+      annotations:    this._annotations,
+      statistics:     { min, max, mean, stddev, count: visible.length },
+      zoomTransform:  this._chart?._ztX ?? null,
+      displayMode:    'realtime',
+    });
+  }
+
+  // ── Panel (mobile) ─────────────────────────────────────────────────────────
+
+  _togglePanel() {
+    this._panelEl.classList.toggle('open');
+    const backdrop = document.getElementById('panel-backdrop');
+    backdrop?.classList.toggle('visible', this._panelEl.classList.contains('open'));
+  }
+
+  _closePanel() {
+    this._panelEl.classList.remove('open');
+    const backdrop = document.getElementById('panel-backdrop');
+    backdrop?.classList.remove('visible');
+  }
+
+  // ── Session status message ─────────────────────────────────────────────────
+
+  _showSessionStatus(msg, type = 'ok') {
+    this._sessionStatusEl.textContent = msg;
+    this._sessionStatusEl.className   = `explorer-session-status status-msg-${type}`;
+    clearTimeout(this._statusTimer);
+    this._statusTimer = setTimeout(() => {
+      this._sessionStatusEl.textContent = '';
+    }, 3000);
+  }
+}

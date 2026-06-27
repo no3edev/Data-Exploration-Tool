@@ -54,7 +54,10 @@ export class ChartEngine {
     };
 
     // Raw data series
-    this._samples   = [];
+    this._samples     = [];
+
+    // Whether the primary series is visible (can be hidden to show only overlays)
+    this._dataVisible = true;
 
     // Named overlay layers: Map<id, { samples, color, dash, label }>
     this._layers    = new Map();
@@ -81,6 +84,18 @@ export class ChartEngine {
     this._ztY     = d3.zoomIdentity;
     this._syncZoomToTransforms();
     this._fitScales();
+    this._renderRaf();
+  }
+
+  /**
+   * Show or hide the primary data series without discarding data or
+   * affecting scales, overlays, zoom, or any other chart state.
+   * Useful for viewing analysis overlays in isolation.
+   *
+   * @param {boolean} visible
+   */
+  setDataVisible(visible) {
+    this._dataVisible = Boolean(visible);
     this._renderRaf();
   }
 
@@ -513,7 +528,8 @@ export class ChartEngine {
 
   _drawArea(iH) {
     this._gArea.selectAll('*').remove();
-    if (this._samples.length < 2) return;
+    this._gCurves.selectAll('path.primary-line').remove();
+    if (!this._dataVisible || this._samples.length < 2) return;
 
     const xs = this._xs;
     const ys = this._ys;
@@ -550,7 +566,6 @@ export class ChartEngine {
 
     const lineD = lineGen(this._samples);
     if (lineD) {
-      this._gCurves.selectAll('path.primary-line').remove();
       this._gCurves.append('path')
         .attr('class', 'curve-path primary-line')
         .attr('d', lineD)

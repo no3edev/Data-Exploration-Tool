@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ThingSpeak Explorer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- ── Topbar ── -->
+  <div id="topbar">
+    <span class="logo">NO3E · <span>DATA</span> Explorer</span>
+
+    <div class="spacer"></div>
+
+    <!-- Hamburger — mobile only -->
+    <button id="menu-toggle" aria-label="Open panel" aria-expanded="false">☰</button>
+
+    <div id="topbar-right">
+      <button class="tbtn" id="refresh-all" title="Refresh all channels">↻ Refresh</button>
+
+      <div id="mode-divider"></div>
+
+      <!-- Desktop date-range preset strip -->
+      <div id="range-group">
+        <label><input type="radio" name="range" value="1h">  1h</label>
+        <label><input type="radio" name="range" value="6h">  6h</label>
+        <label><input type="radio" name="range" value="24h" checked> 24h</label>
+        <label><input type="radio" name="range" value="7d">  7d</label>
+        <label><input type="radio" name="range" value="30d"> 30d</label>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Main layout ── -->
+  <div id="main">
+    <!-- Panel backdrop (mobile overlay) -->
+    <div id="panel-backdrop"></div>
+
+    <!-- Primary view — Dashboard or Explorer mounts here -->
+    <div id="view"></div>
+  </div>
+
+  <!-- ── Status bar ── -->
+  <div id="statusbar">
+    <span class="stat-item">Range: <b id="s-range">—</b></span>
+    <span class="stat-item">n = <b id="s-count">—</b></span>
+    <span class="stat-item">Min <b id="s-min">—</b></span>
+    <span class="stat-item">Max <b id="s-max">—</b></span>
+    <span class="stat-item">Mean <b id="s-mean">—</b></span>
+    <span class="stat-item">σ <b id="s-std">—</b></span>
+  </div>
+
+  <!-- D3 — loaded before the module so all components can access window.d3 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+
+  <!-- Application entry point -->
+  <script type="module" src="src/router.js"></script>
+
+</body>
+</html>

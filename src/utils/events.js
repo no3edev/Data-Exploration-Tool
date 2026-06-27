@@ -101,6 +101,12 @@ export const EVENTS = Object.freeze({
    *  detail: null */
   CURSOR_LEAVE: 'cursorleave',
 
+  // ── Analysis ─────────────────────────────────────────────────────
+
+  /** Fired when the user toggles the primary (raw) data series visibility.
+   *  detail: { visible: boolean } */
+  RAW_DATA_TOGGLE: 'rawdatatoggle',
+
   // ── Annotations ─────────────────────────────────────────────────
 
   /** Fired when the user saves a new or edited annotation.

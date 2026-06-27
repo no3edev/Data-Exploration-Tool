@@ -13,8 +13,10 @@
  */
 
 export const CHANNELS = [
-  { id: 12397,  apiKey: '', label: 'Temperature',  field: 1, unit: '°C'  },
-  { id: 12397,  apiKey: '', label: 'Humidity',     field: 2, unit: '%'   },
+  { id: 3402648,  apiKey: '', label: 'Temperature',  field: 1, unit: '°C'  },
+  { id: 3402648,  apiKey: '', label: 'Humidity',     field: 2, unit: '%'   },
+  { id: 3402648,  apiKey: '', label: 'Pressure',  field: 3, unit: 'hpa'  },
+  { id: 3402648,  apiKey: '', label: 'VOC',     field: 4, unit: 'ppm'   },
 ];
 
 /** How often (ms) dashboard cards auto-refresh. */

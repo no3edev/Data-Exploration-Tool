@@ -30,6 +30,9 @@ export class AnalysisPanel {
     this._container = containerEl;
     this._cleanups  = [];
 
+    // Whether the primary raw data series is visible
+    this._rawDataVisible = true;
+
     // Local state: { [id]: { enabled: boolean, params: object } }
     this._state = {};
 
@@ -74,6 +77,30 @@ export class AnalysisPanel {
   }
 
   /**
+   * Programmatically set the raw data toggle state.
+   * Used by session restore.
+   * @param {boolean} visible
+   */
+  setRawDataVisible(visible) {
+    this._rawDataVisible = Boolean(visible);
+    if (this._rawCheckEl) {
+      this._rawCheckEl.checked = this._rawDataVisible;
+      this._rawSwatch.style.opacity = this._rawDataVisible ? '1' : '0.35';
+      this._rawCheckEl.closest('.analysis-module')
+        .classList.toggle('enabled', this._rawDataVisible);
+    }
+    events.emit(EVENTS.RAW_DATA_TOGGLE, { visible: this._rawDataVisible });
+  }
+
+  /**
+   * Return current raw data visibility — for session save.
+   * @returns {boolean}
+   */
+  getRawDataVisible() {
+    return this._rawDataVisible;
+  }
+
+  /**
    * Remove event listeners and clear the container.
    */
   destroy() {
@@ -88,6 +115,45 @@ export class AnalysisPanel {
     this._container.innerHTML = '';
     this._rows = {};   // { [id]: { checkEl, swatch, paramRows: [{sliderEl, valEl, def}] } }
 
+    // ── Raw data toggle (always first) ────────────────────────────────────────
+    const rawRoot   = div('analysis-module' + (this._rawDataVisible ? ' enabled' : ''));
+    const rawHeader = div('analysis-header');
+
+    this._rawSwatch = el('span', {
+      cls:   'analysis-swatch',
+      style: { background: '#4f8ef7', opacity: this._rawDataVisible ? '1' : '0.35' },
+    });
+
+    const rawCheckId   = 'analysis-toggle-raw';
+    this._rawCheckEl   = el('input', { attrs: { type: 'checkbox', id: rawCheckId } });
+    this._rawCheckEl.checked = this._rawDataVisible;
+
+    const rawLabel = el('label', {
+      cls:   'analysis-label',
+      attrs: { for: rawCheckId },
+      text:  'Raw data',
+      title: 'Show or hide the original sensor readings',
+    });
+
+    this._cleanups.push(
+      listen(this._rawCheckEl, 'change', () => {
+        this._rawDataVisible = this._rawCheckEl.checked;
+        rawRoot.classList.toggle('enabled', this._rawDataVisible);
+        this._rawSwatch.style.opacity = this._rawDataVisible ? '1' : '0.35';
+        events.emit(EVENTS.RAW_DATA_TOGGLE, { visible: this._rawDataVisible });
+      })
+    );
+
+    rawHeader.appendChild(this._rawSwatch);
+    rawHeader.appendChild(this._rawCheckEl);
+    rawHeader.appendChild(rawLabel);
+    rawRoot.appendChild(rawHeader);
+    this._container.appendChild(rawRoot);
+
+    // ── Divider ───────────────────────────────────────────────────────────────
+    this._container.appendChild(div('analysis-divider'));
+
+    // ── Analysis modules ──────────────────────────────────────────────────────
     const modules = list();
     if (modules.length === 0) {
       this._container.appendChild(
