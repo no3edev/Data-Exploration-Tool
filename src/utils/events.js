@@ -117,6 +117,12 @@ export const EVENTS = Object.freeze({
    *  detail: { id: string } */
   ANNOTATION_DELETE: 'annotationdelete',
 
+  /** Fired when the user double-clicks a marker and wants to open the editor.
+   *  Emitted by Annotations.js; consumed by Explorer.js → AnnotationEditor.open().
+   *  Keeps the chart layer out of the UI layer.
+   *  detail: { annotation: Annotation } */
+  ANNOTATION_EDIT_REQUEST: 'annotationeditrequest',
+
   // ── Session ──────────────────────────────────────────────────────
 
   /** Fired after a session is loaded from storage.

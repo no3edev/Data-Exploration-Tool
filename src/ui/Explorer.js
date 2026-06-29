@@ -275,11 +275,8 @@ export class Explorer {
     // Tooltip
     this._tooltip = new Tooltip(this._chart, this._chartWrap, { unit, label });
 
-    // Annotation renderer
-    this._annRenderer = new Annotations(this._chart, {
-      onEdit:   (ann)  => this._annEditor.open(ann),
-      onDelete: (id)   => this._deleteAnnotation(id),
-    });
+    // Annotation renderer — interactions via event bus (no callbacks needed)
+    this._annRenderer = new Annotations(this._chart);
 
     // Min/max markers
     this._minMax = new MinMaxMarkers(this._chart, { unit });
@@ -349,6 +346,11 @@ export class Explorer {
       // Raw data series visibility toggle
       events.on(EVENTS.RAW_DATA_TOGGLE, ({ visible }) => {
         this._chart?.setDataVisible(visible);
+      }),
+
+      // Annotation double-click → open editor modal
+      events.on(EVENTS.ANNOTATION_EDIT_REQUEST, ({ annotation }) => {
+        this._annEditor.open({ ...annotation });
       }),
     );
   }
@@ -477,6 +479,12 @@ export class Explorer {
     this._annotations.push(annotation);
     this._annRenderer.setAnnotations(this._annotations);
     this._renderAnnotationList();
+    // Keep placement defaults in sync with the last saved annotation
+    this._annRenderer.setPlacementDefaults({
+      color:    annotation.color,
+      category: annotation.category,
+      label:    annotation.label,
+    });
   }
 
   _deleteAnnotation(id) {

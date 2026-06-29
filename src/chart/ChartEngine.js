@@ -171,6 +171,20 @@ export class ChartEngine {
   }
 
   /**
+   * Lock or unlock chart pan/zoom interaction.
+   *
+   * Pass true while a marker is being dragged so the zoom rect does not
+   * compete with D3 drag handlers on the annotation markers.
+   * Pass false on drag end to restore normal interaction.
+   *
+   * @param {boolean} locked
+   */
+  setInteractionLocked(locked) {
+    if (!this._zoomRect) return;
+    this._zoomRect.style('pointer-events', locked ? 'none' : null);
+  }
+
+  /**
    * Return the currently visible x domain as [Date, Date].
    * @returns {[Date, Date]|null}
    */

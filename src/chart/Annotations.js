@@ -3,34 +3,33 @@
  *
  * Renders each annotation as:
  *   - A vertical dashed line at the annotation timestamp
- *   - A diamond marker (◆) at the intersection with the primary series
+ *   - A diamond marker at the intersection with the primary series
  *   - A label tag floating above the diamond
  *
- * Redraws after every zoom/pan by subscribing to ZOOM_CHANGE.
- * Annotations outside the current visible x domain are skipped.
+ * Interactions:
+ *   - Single click on empty chart area  → place new annotation at nearest sample
+ *   - Single click on existing marker   → open editor (ANNOTATION_EDIT_REQUEST)
+ *   - Drag on existing marker           → move along time axis, snap to nearest sample
+ *   - Double-click on marker            → also opens editor
+ *   - Hover on marker                   → highlight line + label
  *
- * Emits no events itself — click interactions call the onEdit / onDelete
- * callbacks passed in opts, which the Explorer uses to open the editor modal.
- *
- * Usage:
- *   const ann = new Annotations(chart, { onEdit, onDelete });
- *   ann.setAnnotations(annotations);   // after session load or add/delete
- *   ann.destroy();
+ * Architecture: one background rect on _gAnnotations receives click-to-place.
+ * Marker <g> elements sit on top and stopPropagation so clicks on them never
+ * reach the background. No separate overlay needed.
  */
 
 import { events, EVENTS } from '../utils/events.js';
-import { formatTimestamp } from '../utils/format.js';
 import { throttleRaf }    from '../utils/dom.js';
 
 // ── Visual constants ──────────────────────────────────────────────────────────
 
-const DIAMOND_SIZE  = 5;    // half-width/height of the diamond shape
+const DIAMOND_SIZE  = 6;
 const LABEL_PADDING = { x: 6, y: 4 };
 const LABEL_RADIUS  = 3;
 const LINE_OPACITY  = 0.55;
-const LABEL_FONT    = '11px system-ui, sans-serif';
+const HIT_WIDTH     = 20;    // px wide invisible grab target per marker
+const DRAG_THRESHOLD = 4;    // px movement before drag mode activates
 
-// Category → default color mapping (used as fallback if ann.color is absent)
 const CATEGORY_COLORS = {
   Event:       '#4f8ef7',
   Anomaly:     '#f76f6f',
@@ -38,68 +37,67 @@ const CATEGORY_COLORS = {
   Note:        '#9aa3b8',
 };
 
+const DEFAULT_CATEGORY = 'Note';
+const DEFAULT_COLOR    = '#9aa3b8';
+const DEFAULT_LABEL    = 'New';
+
 export class Annotations {
   /**
-   * @param {object}   chart              ChartEngine instance
-   * @param {object}   [opts]
-   * @param {function} [opts.onEdit]      Called with annotation object when marker clicked
-   * @param {function} [opts.onDelete]    Called with annotation id when delete triggered
+   * @param {object} chart   ChartEngine instance
+   * @param {object} [opts]
+   * @param {string} [opts.defaultColor]
+   * @param {string} [opts.defaultCategory]
+   * @param {string} [opts.defaultLabel]
    */
   constructor(chart, opts = {}) {
     this._chart       = chart;
-    this._opts        = { onEdit: null, onDelete: null, ...opts };
+    this._opts        = {
+      defaultColor:    DEFAULT_COLOR,
+      defaultCategory: DEFAULT_CATEGORY,
+      defaultLabel:    DEFAULT_LABEL,
+      ...opts,
+    };
     this._annotations = [];
     this._bisect      = d3.bisector((d) => d.t).left;
     this._renderRaf   = throttleRaf(() => this._render());
+    this._dragging    = false;
 
-    // Subscribe to zoom/pan so we redraw with correct scale
-    this._unsubZoom = events.on(EVENTS.ZOOM_CHANGE, () => this._renderRaf());
+    this._unsubZoom = events.on(EVENTS.ZOOM_CHANGE, () => {
+      if (!this._dragging) this._renderRaf();
+    });
 
     this._buildGroup();
   }
 
   // ── Public API ─────────────────────────────────────────────────────────────
 
-  /**
-   * Replace the full annotations array and redraw.
-   * @param {Array} annotations
-   */
   setAnnotations(annotations) {
     this._annotations = Array.isArray(annotations) ? annotations : [];
     this._renderRaf();
   }
 
-  /**
-   * Add a single annotation without replacing the whole array.
-   * @param {object} annotation
-   */
   addAnnotation(annotation) {
-    // Remove any existing annotation with the same id (edit case)
     this._annotations = this._annotations.filter((a) => a.id !== annotation.id);
     this._annotations.push(annotation);
     this._renderRaf();
   }
 
-  /**
-   * Remove an annotation by id.
-   * @param {string} id
-   */
   removeAnnotation(id) {
     this._annotations = this._annotations.filter((a) => a.id !== id);
     this._renderRaf();
   }
 
-  /**
-   * Force a redraw — call after chart resize.
-   */
+  setPlacementDefaults({ color, category, label } = {}) {
+    if (color)    this._opts.defaultColor    = color;
+    if (category) this._opts.defaultCategory = category;
+    if (label && label !== DEFAULT_LABEL) this._opts.defaultLabel = label;
+  }
+
   resize() {
     this._buildGroup();
     this._renderRaf();
   }
 
-  /**
-   * Tear down the SVG group and event subscriptions.
-   */
   destroy() {
     this._renderRaf.cancel();
     this._unsubZoom();
@@ -111,13 +109,54 @@ export class Annotations {
   _buildGroup() {
     const svg    = this._chart.getSVG();
     const margin = this._chart.getMargin();
+    const { iW, iH } = this._chart.getInnerDims();
 
     svg.select('g.annotations-root').remove();
 
-    // Append after the curves group so annotations render on top of data
-    this._gAnnotations = svg.append('g')
+    // Insert annotations group AFTER curves but BEFORE tooltip overlay
+    // so markers render on top of data and below the cursor hairline
+    this._gAnnotations = svg.insert('g', 'g.tooltip-cursor')
       .attr('class', 'annotations-root')
       .attr('transform', `translate(${margin.left},${margin.top})`);
+
+    // Background rect — catches clicks on empty chart area for placement.
+    // Marker <g> elements stopPropagation so this only fires on empty space.
+    this._bgRect = this._gAnnotations.append('rect')
+      .attr('class', 'ann-bg')
+      .attr('width',  iW)
+      .attr('height', iH)
+      .attr('fill',   'transparent')
+      .style('cursor', 'crosshair');
+
+    this._bgRect.on('click', (e) => {
+      if (this._dragging) return;
+      e.stopPropagation();
+      this._placeAnnotationAtEvent(e);
+    });
+  }
+
+  // ── Click-to-place ─────────────────────────────────────────────────────────
+
+  _placeAnnotationAtEvent(e) {
+    const xs      = this._chart.getXScale();
+    const samples = this._chart._samples;
+    if (!xs || !samples?.length) return;
+
+    const [mx]    = d3.pointer(e, this._gAnnotations.node());
+    const tCursor = xs.invert(mx);
+    const snapped = this._snapToSample(tCursor, samples);
+    if (!snapped) return;
+
+    const annotation = {
+      id:       _generateId(),
+      t:        snapped.t,
+      label:    this._opts.defaultLabel,
+      category: this._opts.defaultCategory,
+      color:    this._opts.defaultColor,
+      comment:  '',
+    };
+
+    events.emit(EVENTS.ANNOTATION_ADD, { annotation });
   }
 
   // ── Render ─────────────────────────────────────────────────────────────────
@@ -132,7 +171,8 @@ export class Annotations {
 
     if (!xs || !ys) return;
 
-    this._gAnnotations.selectAll('*').remove();
+    // Remove all children except the background rect
+    this._gAnnotations.selectAll('g.annotation').remove();
 
     if (!this._annotations.length) return;
 
@@ -141,23 +181,17 @@ export class Annotations {
     for (const ann of this._annotations) {
       if (!ann.t) continue;
       const t = ann.t instanceof Date ? ann.t : new Date(ann.t);
-      if (isNaN(t)) continue;
+      if (isNaN(t) || t < xMin || t > xMax) continue;
 
-      // Skip annotations outside the current visible domain
-      if (t < xMin || t > xMax) continue;
-
-      const cx    = xs(t);
+      const cx = xs(t);
       if (!isFinite(cx) || cx < 0 || cx > iW) continue;
 
       const color = ann.color || CATEGORY_COLORS[ann.category] || '#9aa3b8';
-
-      // Find the y value on the primary series at this timestamp
-      const cy = this._seriesY(t, samples, ys, iH);
+      const cy    = this._seriesY(t, samples, ys, iH);
 
       const g = this._gAnnotations.append('g')
         .attr('class', 'annotation')
-        .attr('data-id', ann.id)
-        .style('cursor', 'pointer');
+        .attr('data-id', ann.id);
 
       // ── Vertical dashed line ──────────────────────────────────────────────
       g.append('line')
@@ -169,125 +203,214 @@ export class Annotations {
         .attr('stroke-dasharray', '4 3')
         .attr('opacity', LINE_OPACITY);
 
-      // ── Diamond marker at series intersection ─────────────────────────────
+      // ── Wide invisible hit area ───────────────────────────────────────────
+      // Must be before diamond/label in DOM so it underlies them and
+      // receives the full-height click/drag target
+      g.append('rect')
+        .attr('class', 'ann-hit')
+        .attr('x', cx - HIT_WIDTH / 2)
+        .attr('y', 0)
+        .attr('width',  HIT_WIDTH)
+        .attr('height', iH)
+        .attr('fill',   'transparent');
+
+      // ── Diamond marker ────────────────────────────────────────────────────
       if (isFinite(cy)) {
         const ds = DIAMOND_SIZE;
         g.append('path')
           .attr('class', 'ann-diamond')
-          .attr('d', `M${cx},${cy - ds} L${cx + ds},${cy} L${cx},${cy + ds} L${cx - ds},${cy} Z`)
+          .attr('d', `M${cx},${cy-ds} L${cx+ds},${cy} L${cx},${cy+ds} L${cx-ds},${cy} Z`)
           .attr('fill',   color)
           .attr('stroke', 'var(--bg1)')
-          .attr('stroke-width', 1.5);
+          .attr('stroke-width', 1.5)
+          .style('pointer-events', 'none');
       }
 
       // ── Label tag ─────────────────────────────────────────────────────────
       this._drawLabel(g, cx, cy, ann, color, iH);
 
-      // ── Click interaction ─────────────────────────────────────────────────
-      g.on('click', (e) => {
-        e.stopPropagation();
-        if (this._opts.onEdit) this._opts.onEdit({ ...ann });
+      // ── All interactions on the group ─────────────────────────────────────
+      this._attachMarkerInteractions(g, ann, iH);
+    }
+  }
+
+  // ── Marker interactions ────────────────────────────────────────────────────
+
+  _attachMarkerInteractions(g, ann, iH) {
+    const self = this;
+    let startX  = 0;
+    let didDrag = false;
+
+    // Stop all events from bubbling to the background placement rect
+    g.on('click.stop dblclick.stop mousedown.stop', (e) => {
+      e.stopPropagation();
+    });
+
+    // ── Single click → open editor ────────────────────────────────────────────
+    g.on('click', (e) => {
+      e.stopPropagation();
+      if (didDrag) return;   // drag just ended — don't open editor
+      events.emit(EVENTS.ANNOTATION_EDIT_REQUEST, { annotation: { ...ann } });
+    });
+
+    // ── Hover highlight ───────────────────────────────────────────────────────
+    g.on('mouseenter', function () {
+      if (self._dragging) return;
+      d3.select(this).style('cursor', 'grab');
+      d3.select(this).select('.ann-line').attr('opacity', 1);
+      d3.select(this).select('.ann-label-bg').attr('opacity', 1);
+    });
+    g.on('mouseleave', function () {
+      if (self._dragging) return;
+      d3.select(this).select('.ann-line').attr('opacity', LINE_OPACITY);
+      d3.select(this).select('.ann-label-bg').attr('opacity', 0.88);
+    });
+
+    // ── Drag to reposition ────────────────────────────────────────────────────
+    const drag = d3.drag()
+      .on('start', (e) => {
+        e.sourceEvent.stopPropagation();
+        startX  = e.x;
+        didDrag = false;
+        self._chart.setInteractionLocked(true);
+        g.style('cursor', 'grabbing');
+      })
+      .on('drag', (e) => {
+        const xs      = self._chart.getXScale();
+        const samples = self._chart._samples;
+        if (!xs || !samples?.length) return;
+
+        if (!didDrag && Math.abs(e.x - startX) < DRAG_THRESHOLD) return;
+        didDrag        = true;
+        self._dragging = true;
+
+        const tCursor = xs.invert(e.x);
+        const snapped = self._snapToSample(tCursor, samples);
+        if (!snapped) return;
+
+        const newX = xs(snapped.t);
+        const ys   = self._chart.getYScale();
+        const cy   = self._seriesY(snapped.t, samples, ys, iH);
+        const ds   = DIAMOND_SIZE;
+
+        g.select('.ann-line').attr('x1', newX).attr('x2', newX);
+        g.select('.ann-hit').attr('x', newX - HIT_WIDTH / 2);
+        g.select('.ann-diamond').attr('d', isFinite(cy)
+          ? `M${newX},${cy-ds} L${newX+ds},${cy} L${newX},${cy+ds} L${newX-ds},${cy} Z`
+          : null);
+
+        self._moveLabelGroup(g, newX, cy, iH);
+        g.datum({ ...ann, _dragT: snapped.t });
+      })
+      .on('end', () => {
+        self._chart.setInteractionLocked(false);
+        g.style('cursor', 'grab');
+
+        if (!didDrag) {
+          self._dragging = false;
+          return;
+        }
+
+        const datum = g.datum();
+        const newT  = datum?._dragT ?? ann.t;
+        events.emit(EVENTS.ANNOTATION_ADD, { annotation: { ...ann, t: newT } });
+        setTimeout(() => { self._dragging = false; }, 50);
       });
 
-      // ── Hover highlight ───────────────────────────────────────────────────
-      g.on('mouseenter', function () {
-        d3.select(this).select('.ann-line').attr('opacity', 1);
-        d3.select(this).select('.ann-label-bg').attr('opacity', 1);
-      });
-      g.on('mouseleave', function () {
-        d3.select(this).select('.ann-line').attr('opacity', LINE_OPACITY);
-        d3.select(this).select('.ann-label-bg').attr('opacity', 0.88);
-      });
-    }
+    g.call(drag);
   }
 
   // ── Label drawing ──────────────────────────────────────────────────────────
 
-  /**
-   * Draw a pill-shaped label tag above the diamond (or at the top if no space).
-   */
   _drawLabel(g, cx, cy, ann, color, iH) {
     const labelText = ann.label || ann.category || '●';
+    const { bgW, bgH, bgX, bgY } = this._labelGeometry(cx, cy, labelText, iH);
 
-    // Measure text width with a temporary element approach using SVG text
-    const tmpText = this._gAnnotations.append('text')
-      .attr('font-size', LABEL_FONT.split('px')[0] + 'px')
-      .attr('font-family', 'system-ui, sans-serif')
-      .text(labelText);
-    const textW = tmpText.node().getComputedTextLength?.() || labelText.length * 6.5;
-    tmpText.remove();
-
-    const bgW  = textW + LABEL_PADDING.x * 2;
-    const bgH  = 16 + LABEL_PADDING.y;
-    const bgX  = cx - bgW / 2;
-
-    // Position label above the diamond if space allows, else below top edge
-    const labelAnchorY = isFinite(cy)
-      ? cy - DIAMOND_SIZE - 6
-      : iH / 3;
-    const bgY = Math.max(2, labelAnchorY - bgH);
-
-    // Background pill
     g.append('rect')
       .attr('class', 'ann-label-bg')
-      .attr('x',      bgX)
-      .attr('y',      bgY)
-      .attr('width',  bgW)
-      .attr('height', bgH)
-      .attr('rx',     LABEL_RADIUS)
-      .attr('ry',     LABEL_RADIUS)
-      .attr('fill',   color)
+      .attr('x', bgX).attr('y', bgY)
+      .attr('width', bgW).attr('height', bgH)
+      .attr('rx', LABEL_RADIUS).attr('ry', LABEL_RADIUS)
+      .attr('fill', color)
       .attr('opacity', 0.88);
 
-    // Label text
     g.append('text')
       .attr('class', 'ann-label-text')
-      .attr('x',            cx)
-      .attr('y',            bgY + bgH - LABEL_PADDING.y - 1)
-      .attr('text-anchor',  'middle')
-      .attr('font-size',    '11px')
-      .attr('font-family',  'system-ui, sans-serif')
-      .attr('fill',         '#ffffff')
-      .attr('font-weight',  '500')
-      .attr('pointer-events', 'none')
+      .attr('x', cx)
+      .attr('y', bgY + bgH - LABEL_PADDING.y - 1)
+      .attr('text-anchor', 'middle')
+      .attr('font-size', '11px')
+      .attr('font-family', 'system-ui, sans-serif')
+      .attr('fill', '#ffffff')
+      .attr('font-weight', '500')
+      .style('pointer-events', 'none')
       .text(labelText);
 
-    // Connector line from label bottom to diamond
     if (isFinite(cy) && bgY + bgH < cy - DIAMOND_SIZE) {
       g.append('line')
         .attr('class', 'ann-connector')
         .attr('x1', cx).attr('x2', cx)
         .attr('y1', bgY + bgH)
         .attr('y2', cy - DIAMOND_SIZE - 1)
-        .attr('stroke',       color)
+        .attr('stroke', color)
         .attr('stroke-width', 1)
-        .attr('opacity',      0.5);
+        .attr('opacity', 0.5)
+        .style('pointer-events', 'none');
     }
   }
 
-  // ── Series Y lookup ────────────────────────────────────────────────────────
+  _moveLabelGroup(g, newX, cy, iH) {
+    const labelText = g.select('.ann-label-text').text();
+    const { bgW, bgH, bgX, bgY } = this._labelGeometry(newX, cy, labelText, iH);
 
-  /**
-   * Find the y-pixel value on the primary series nearest to timestamp t.
-   * Returns NaN if samples are empty or the bisected value is off-screen.
-   *
-   * @param {Date}   t
-   * @param {Array}  samples
-   * @param {function} ys      Rescaled y scale
-   * @param {number} iH
-   * @returns {number}
-   */
+    g.select('.ann-label-bg')
+      .attr('x', bgX).attr('y', bgY).attr('width', bgW);
+    g.select('.ann-label-text')
+      .attr('x', newX).attr('y', bgY + bgH - LABEL_PADDING.y - 1);
+    g.select('.ann-connector')
+      .attr('x1', newX).attr('x2', newX)
+      .attr('y1', bgY + bgH)
+      .attr('y2', isFinite(cy) ? cy - DIAMOND_SIZE - 1 : bgY + bgH);
+  }
+
+  _labelGeometry(cx, cy, labelText, iH) {
+    const tmp   = this._gAnnotations.append('text')
+      .attr('font-size', '11px')
+      .attr('font-family', 'system-ui, sans-serif')
+      .text(labelText);
+    const textW = tmp.node().getComputedTextLength?.() || labelText.length * 6.5;
+    tmp.remove();
+
+    const bgW          = textW + LABEL_PADDING.x * 2;
+    const bgH          = 16 + LABEL_PADDING.y;
+    const bgX          = cx - bgW / 2;
+    const labelAnchorY = isFinite(cy) ? cy - DIAMOND_SIZE - 6 : iH / 3;
+    const bgY          = Math.max(2, labelAnchorY - bgH);
+
+    return { bgW, bgH, bgX, bgY };
+  }
+
+  // ── Helpers ────────────────────────────────────────────────────────────────
+
+  _snapToSample(t, samples) {
+    if (!samples?.length) return null;
+    const idx = this._bisect(samples, t, 1);
+    const s0  = samples[idx - 1];
+    const s1  = samples[idx];
+    if (!s0) return s1 ?? null;
+    if (!s1) return s0;
+    return Math.abs(t - s0.t) <= Math.abs(t - s1.t) ? s0 : s1;
+  }
+
   _seriesY(t, samples, ys, iH) {
-    if (!samples || !samples.length) return NaN;
-    const idx  = this._bisect(samples, t, 1);
-    const s0   = samples[idx - 1];
-    const s1   = samples[idx];
-    let nearest;
-    if (!s0)      nearest = s1;
-    else if (!s1) nearest = s0;
-    else nearest = Math.abs(t - s0.t) <= Math.abs(t - s1.t) ? s0 : s1;
-    if (!nearest) return NaN;
-    const py = ys(nearest.v);
+    if (!samples?.length) return NaN;
+    const snapped = this._snapToSample(t, samples);
+    if (!snapped) return NaN;
+    const py = ys(snapped.v);
     return isFinite(py) ? py : NaN;
   }
+}
+
+function _generateId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }

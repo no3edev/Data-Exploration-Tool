@@ -338,6 +338,25 @@ body{display:flex;flex-direction:column}
 .ann-list::-webkit-scrollbar-thumb{background:var(--border2);border-radius:2px}
 
 /* ════════════════════════════════════════════════════════════
+   ANNOTATION CHART INTERACTIONS
+════════════════════════════════════════════════════════════ */
+
+/* Background rect — click on empty area places a new annotation */
+.ann-bg{
+  cursor:crosshair;
+}
+
+/* Marker group — grab cursor on hover, grabbing while dragging */
+.annotation{
+  cursor:grab;
+}
+
+/* Wide invisible hit rect inherits cursor from parent group */
+.ann-hit{
+  cursor:grab;
+}
+
+/* ════════════════════════════════════════════════════════════
    ANNOTATION EDITOR MODAL
 ════════════════════════════════════════════════════════════ */
 
