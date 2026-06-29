@@ -74,16 +74,21 @@ export class Dashboard {
   _render() {
     this._container.innerHTML = '';
 
+    // Scrolling wrapper — #view is overflow:hidden so each view
+    // manages its own scroll. Dashboard content lives in here.
+    const scrollWrap = div('dash-scroll-wrap');
+    this._container.appendChild(scrollWrap);
+
     // Page header
     const header = div('dash-header');
     header.appendChild(el('h2', { cls: 'dash-title', text: 'Channels' }));
     header.appendChild(
       el('p', { cls: 'dash-subtitle', text: `${CHANNELS.length} channel${CHANNELS.length !== 1 ? 's' : ''} configured` })
     );
-    this._container.appendChild(header);
+    scrollWrap.appendChild(header);
 
     if (CHANNELS.length === 0) {
-      this._container.appendChild(
+      scrollWrap.appendChild(
         el('p', { cls: 'dash-empty', text: 'No channels configured. Add entries to src/config.js.' })
       );
       return;
@@ -91,7 +96,7 @@ export class Dashboard {
 
     // Card grid
     const grid = div('dash-grid');
-    this._container.appendChild(grid);
+    scrollWrap.appendChild(grid);
     this._grid = grid;
 
     CHANNELS.forEach((ch, idx) => {
@@ -107,24 +112,11 @@ export class Dashboard {
     const cardEl = div('dash-card');
     cardEl.setAttribute('data-idx', idx);
 
-    // ── Card header: status badge + label ─────────────────────────────────────
+    // ── Card header: channel name + field only ────────────────────────────────
     const cardHeader = div('dash-card-header');
-    const statusDot  = el('span', { cls: 'dash-status-dot status-unknown' });
-    const statusText = el('span', { cls: 'dash-status-text', text: 'LOADING' });
-    const nameEl     = el('span', {
-      cls:  'dash-card-name',
-      text: ch.label,
-    });
-    const fieldEl = el('span', {
-      cls:  'dash-card-field',
-      text: `Field ${ch.field}`,
-    });
-
-    cardHeader.appendChild(statusDot);
-    cardHeader.appendChild(statusText);
-    const nameWrap = div('dash-name-wrap');
-    nameWrap.appendChild(nameEl);
-    nameWrap.appendChild(fieldEl);
+    const nameWrap   = div('dash-name-wrap');
+    nameWrap.appendChild(el('span', { cls: 'dash-card-name', text: ch.label }));
+    nameWrap.appendChild(el('span', { cls: 'dash-card-field', text: `Field ${ch.field}` }));
     cardHeader.appendChild(nameWrap);
     cardEl.appendChild(cardHeader);
 
@@ -134,41 +126,36 @@ export class Dashboard {
     cardEl.appendChild(sparkWrap);
 
     // ── Last value + trend ────────────────────────────────────────────────────
-    const valRow   = div('dash-val-row');
-    const lastVal  = el('span', { cls: 'dash-last-val', text: '—' });
-    const trendEl  = el('span', { cls: 'dash-trend', text: '' });
-    const ageEl    = el('span', { cls: 'dash-age',   text: '' });
+    const valRow  = div('dash-val-row');
+    const lastVal = el('span', { cls: 'dash-last-val', text: '—' });
+    const trendEl = el('span', { cls: 'dash-trend', text: '' });
+    const ageEl   = el('span', { cls: 'dash-age',   text: '' });
     valRow.appendChild(lastVal);
     valRow.appendChild(trendEl);
     valRow.appendChild(ageEl);
     cardEl.appendChild(valRow);
 
     // ── Stats row: Min · Mean · Max ───────────────────────────────────────────
-    const statsRow  = div('dash-stats-row');
-    const minEl     = _statCell('Min', '—');
-    const meanEl    = _statCell('Mean', '—');
-    const maxEl     = _statCell('Max', '—');
+    const statsRow = div('dash-stats-row');
+    const minEl    = _statCell('Min',  '—');
+    const meanEl   = _statCell('Mean', '—');
+    const maxEl    = _statCell('Max',  '—');
     statsRow.appendChild(minEl.wrap);
     statsRow.appendChild(meanEl.wrap);
     statsRow.appendChild(maxEl.wrap);
     cardEl.appendChild(statsRow);
 
-    // ── Open button ───────────────────────────────────────────────────────────
-    const openBtn = el('button', {
-      cls:  'dash-open-btn tbtn',
-      text: 'Open →',
-    });
-    this._cleanups.push(
-      listen(openBtn, 'click', () => {
-        location.hash = `#channel/${ch.id}/${ch.field}`;
-      })
-    );
-    cardEl.appendChild(openBtn);
+    // ── Card footer: status dot + text (left-aligned, no button) ─────────────
+    const footer     = div('dash-card-footer');
+    const statusDot  = el('span', { cls: 'dash-status-dot status-unknown' });
+    const statusText = el('span', { cls: 'dash-status-text', text: 'Loading…' });
+    footer.appendChild(statusDot);
+    footer.appendChild(statusText);
+    cardEl.appendChild(footer);
 
-    // Card itself also navigates on click (except button)
+    // Entire card navigates on click
     this._cleanups.push(
-      listen(cardEl, 'click', (e) => {
-        if (e.target === openBtn) return;
+      listen(cardEl, 'click', () => {
         location.hash = `#channel/${ch.id}/${ch.field}`;
       })
     );
@@ -176,6 +163,7 @@ export class Dashboard {
     return {
       ch,
       cardEl,
+      footer,
       sparkWrap,
       statusDot,
       statusText,
@@ -261,8 +249,10 @@ export class Dashboard {
   }
 
   _setCardStatus(card, status) {
-    card.statusDot.className  = `dash-status-dot status-${status}`;
+    card.statusDot.className    = `dash-status-dot status-${status}`;
     card.statusText.textContent = STATUS_LABELS[status] ?? 'UNKNOWN';
+    // Drive footer text colour via modifier class
+    card.footer.className = `dash-card-footer is-${status}`;
   }
 
   _setCardError(card, _err) {

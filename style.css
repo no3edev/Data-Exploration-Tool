@@ -1,7 +1,5 @@
 /* ============================================================
    style.css — ThingSpeak Sensor Explorer
-   Extends the existing Curve Explorer base styles.
-   All original rules are preserved above; new rules below.
    ============================================================ */
 
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
@@ -11,7 +9,6 @@
   --text0:#e8ecf4;--text1:#9aa3b8;--text2:#5a6278;
   --accent:#4f8ef7;--accent2:#2d6ee0;
   --panel-w:264px;
-  /* Semantic status / analysis tokens */
   --ok:#3ecf8e;--warn:#f5a623;--err:#f76f6f;--ann:#a78bfa;
   font-family:'Inter',system-ui,-apple-system,sans-serif;
 }
@@ -39,25 +36,21 @@ body{display:flex;flex-direction:column}
 }
 .tbtn:hover{background:var(--bg3)}
 #topbar-right{display:flex;align-items:center;gap:10px;flex-shrink:0}
-#mode-divider{width:1px;height:20px;background:var(--border2);flex-shrink:0}
-
-/* Desktop date-range preset radio strip in topbar */
-#range-group{
-  display:flex;align-items:center;background:var(--bg0);
-  border:1px solid var(--border2);border-radius:6px;overflow:hidden;flex-shrink:0;
-}
-#range-group label{
-  font-size:11px;color:var(--text2);padding:0 10px;line-height:30px;
-  white-space:nowrap;cursor:pointer;border-right:1px solid var(--border2);
-  transition:background .12s,color .12s;
-}
-#range-group label:last-child{border-right:none}
-#range-group input[type=radio]{display:none}
-#range-group label:has(input:checked){background:var(--bg3);color:var(--text0)}
-#range-group label:hover:not(:has(input:checked)){background:var(--bg2);color:var(--text1)}
 
 /* ── Main layout ── */
 #main{display:flex;flex:1;min-height:0;position:relative}
+
+/* ── View container ──
+   Flex child of #main — must have a real constrained height.
+   overflow:hidden is essential: it prevents the flex child from
+   expanding to match content height, which would break the Explorer
+   chart containment chain. Each view manages its own scrolling:
+   Dashboard scrolls its inner .dash-scroll-wrap; Explorer clips itself. */
+#view{
+  flex:1;min-height:0;
+  display:flex;flex-direction:column;
+  overflow:hidden;
+}
 
 /* ── Panel (shared) ── */
 #panel{
@@ -69,7 +62,7 @@ body{display:flex;flex-direction:column}
 .psec{padding:12px 16px;border-bottom:1px solid var(--border);flex-shrink:0}
 .psec-label{font-size:11px;color:var(--text2);text-transform:uppercase;letter-spacing:.07em;display:block;margin-bottom:8px}
 
-/* Shared slider rows (reused from Curve Explorer) */
+/* Shared slider rows */
 .srow{display:flex;align-items:center;gap:7px;margin-bottom:9px}
 .srow:last-child{margin-bottom:0}
 .srow label{font-size:12px;color:var(--text1);width:64px;flex-shrink:0}
@@ -114,7 +107,10 @@ body{display:flex;flex-direction:column}
 ════════════════════════════════════════════════════════════ */
 
 .explorer-root{
-  display:flex;flex:1;min-height:0;position:relative;width:100%;
+  /* Proper flex child of #view's column — grows to fill all available height.
+     min-height:0 allows it to shrink below content size (critical for D3). */
+  flex:1;min-height:0;
+  display:flex;flex-direction:row;overflow:hidden;
 }
 
 /* ── Explorer main area ── */
@@ -142,18 +138,10 @@ body{display:flex;flex-direction:column}
   padding:10px 16px 4px;font-size:14px;font-weight:600;
   color:var(--text0);letter-spacing:0;text-transform:none;
 }
-.explorer-toggle-row{
-  display:flex;align-items:center;gap:8px;
-}
-.explorer-toggle-row input[type=checkbox]{
-  accent-color:var(--accent);width:14px;height:14px;cursor:pointer;
-}
+.explorer-toggle-row{display:flex;align-items:center;gap:8px}
+.explorer-toggle-row input[type=checkbox]{accent-color:var(--accent);width:14px;height:14px;cursor:pointer}
 .explorer-toggle-row label{font-size:12px;color:var(--text1);cursor:pointer}
-
-/* Annotation buttons row */
 .explorer-ann-btns{display:flex;gap:6px;margin-bottom:8px}
-
-/* Session buttons */
 .explorer-session-btns{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
 .explorer-session-status{font-size:11px;min-height:16px;transition:color .2s}
 .status-msg-ok{color:var(--ok)}
@@ -171,71 +159,108 @@ body{display:flex;flex-direction:column}
    DASHBOARD
 ════════════════════════════════════════════════════════════ */
 
-#view{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden}
+/* Dashboard fills #view and scrolls its own content */
+.dash-scroll-wrap{
+  flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;
+}
 
-.dash-header{padding:20px 20px 12px;flex-shrink:0}
-.dash-title{font-size:16px;font-weight:600;color:var(--text0);margin-bottom:4px}
+.dash-header{padding:24px 24px 14px}
+.dash-title{font-size:15px;font-weight:600;color:var(--text0);margin-bottom:3px}
 .dash-subtitle{font-size:12px;color:var(--text2)}
 .dash-empty{padding:20px;font-size:13px;color:var(--text2)}
 
-/* Card grid */
+/* Card grid — min 260px columns, fills the available width */
 .dash-grid{
   display:grid;
-  grid-template-columns:repeat(auto-fill, minmax(240px, 1fr));
-  gap:14px;padding:0 20px 20px;
+  grid-template-columns:repeat(auto-fill, minmax(260px, 1fr));
+  gap:14px;
+  padding:0 24px 24px;
+  /* Prevent the grid from stretching beyond the viewport height and
+     causing a scroll bar on first mount or after navigation back    */
+  align-content:start;
 }
 
-/* Card */
+/* ── Card ── */
 .dash-card{
-  background:var(--bg1);border:1px solid var(--border);border-radius:8px;
-  padding:14px;cursor:pointer;transition:border-color .15s,background .15s;
-  display:flex;flex-direction:column;gap:10px;
+  background:var(--bg1);border:1px solid var(--border);border-radius:10px;
+  padding:16px;cursor:pointer;
+  transition:border-color .15s,background .15s,box-shadow .15s;
+  display:flex;flex-direction:column;gap:12px;
+  /* No fixed height — content drives the height */
 }
-.dash-card:hover{border-color:var(--border2);background:var(--bg2)}
-
-/* Card header */
-.dash-card-header{display:flex;align-items:center;gap:8px}
-.dash-name-wrap{flex:1;min-width:0}
-.dash-card-name{display:block;font-size:13px;font-weight:500;color:var(--text0);
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dash-card-field{display:block;font-size:11px;color:var(--text2)}
-
-/* Status dot */
-.dash-status-dot{
-  width:7px;height:7px;border-radius:50%;flex-shrink:0;
+.dash-card:hover{
+  border-color:var(--accent);
+  background:var(--bg2);
+  box-shadow:0 0 0 1px var(--accent2);
 }
-.status-online{background:var(--ok)}
-.status-delayed{background:var(--warn)}
-.status-offline{background:var(--err)}
-.status-unknown{background:var(--text2)}
-.dash-status-text{font-size:10px;font-weight:600;letter-spacing:.06em;flex-shrink:0}
 
-/* Sparkline */
+/* ── Card top: channel name + field only (status moved to footer) ── */
+.dash-card-header{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.dash-name-wrap{min-width:0}
+.dash-card-name{
+  display:block;font-size:13px;font-weight:500;color:var(--text0);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.dash-card-field{display:block;font-size:11px;color:var(--text2);margin-top:2px}
+
+/* ── Sparkline ── */
 .dash-sparkline-wrap{width:100%;overflow:hidden;border-radius:4px}
 
-/* Last value row */
-.dash-val-row{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
-.dash-last-val{font-size:22px;font-weight:600;color:var(--text0);font-variant-numeric:tabular-nums}
-.dash-trend{font-size:12px;font-variant-numeric:tabular-nums}
+/* ── Last value + trend ── */
+.dash-val-row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.dash-last-val{
+  font-size:24px;font-weight:600;color:var(--text0);
+  font-variant-numeric:tabular-nums;line-height:1;
+}
+.dash-trend{font-size:11px;font-variant-numeric:tabular-nums}
 .dash-age{font-size:11px;color:var(--text2);margin-left:auto}
 .trend-up{color:var(--ok)}
 .trend-down{color:var(--err)}
 .trend-flat{color:var(--text2)}
 
-/* Stats row */
+/* ── Stats row: Min · Mean · Max ──
+   Subdued: small labels in --text2, values in --text1 at 11px          */
 .dash-stats-row{
-  display:flex;gap:0;border:1px solid var(--border);border-radius:5px;overflow:hidden;
+  display:flex;gap:0;
+  border:1px solid var(--border);border-radius:6px;overflow:hidden;
 }
 .dash-stat-cell{
   flex:1;display:flex;flex-direction:column;align-items:center;
   padding:5px 4px;border-right:1px solid var(--border);
 }
 .dash-stat-cell:last-child{border-right:none}
-.dash-stat-label{font-size:10px;color:var(--text2);text-transform:uppercase;letter-spacing:.05em}
-.dash-stat-value{font-size:12px;color:var(--text0);font-variant-numeric:tabular-nums;margin-top:2px}
+.dash-stat-label{
+  font-size:10px;color:var(--text2);
+  text-transform:uppercase;letter-spacing:.04em;
+}
+.dash-stat-value{
+  font-size:11px;color:var(--text1);   /* was --text0 at 12px — now quieter */
+  font-variant-numeric:tabular-nums;
+  margin-top:2px;
+}
 
-/* Open button */
-.dash-open-btn{align-self:flex-end;margin-top:2px}
+/* ── Card footer: status left, no button ── */
+.dash-card-footer{
+  display:flex;align-items:center;gap:7px;
+  padding-top:4px;
+  border-top:1px solid var(--border);
+  margin-top:auto;                     /* push footer to card bottom */
+}
+.dash-status-dot{
+  width:6px;height:6px;border-radius:50%;flex-shrink:0;
+}
+.status-online {background:var(--ok)}
+.status-delayed{background:var(--warn)}
+.status-offline{background:var(--err)}
+.status-unknown{background:var(--text2)}
+.dash-status-text{
+  font-size:10px;font-weight:600;letter-spacing:.06em;
+  color:var(--text2);
+}
+/* Colour the text to match dot when active */
+.dash-card-footer.is-online  .dash-status-text{color:var(--ok)}
+.dash-card-footer.is-delayed .dash-status-text{color:var(--warn)}
+.dash-card-footer.is-offline .dash-status-text{color:var(--err)}
 
 /* ════════════════════════════════════════════════════════════
    DATE RANGE PICKER
@@ -254,7 +279,6 @@ body{display:flex;flex-direction:column}
 .drp-tab.active{background:var(--bg3);color:var(--text0)}
 .drp-tab:hover:not(.active){background:var(--bg2);color:var(--text1)}
 
-/* Preset strip */
 .drp-preset-strip{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:2px}
 .drp-preset-btn{
   font-size:11px;padding:3px 9px;border-radius:4px;
@@ -262,14 +286,9 @@ body{display:flex;flex-direction:column}
   color:var(--text1);cursor:pointer;transition:background .12s,color .12s,border-color .12s;
 }
 .drp-preset-btn:hover{background:var(--bg3);color:var(--text0)}
-.drp-preset-btn.active{
-  background:var(--accent2);border-color:var(--accent);color:#fff;
-}
+.drp-preset-btn.active{background:var(--accent2);border-color:var(--accent);color:#fff}
 
-/* Custom range panel */
-.drp-custom-panel{
-  display:flex;flex-direction:column;gap:5px;
-}
+.drp-custom-panel{display:flex;flex-direction:column;gap:5px}
 .drp-input-label{font-size:11px;color:var(--text2);margin-bottom:1px}
 .drp-datetime-input{
   width:100%;background:var(--bg2);border:1px solid var(--border);
@@ -284,28 +303,14 @@ body{display:flex;flex-direction:column}
    ANALYSIS PANEL
 ════════════════════════════════════════════════════════════ */
 
-.analysis-module{
-  border-bottom:1px solid var(--border);padding:8px 0;
-}
+.analysis-module{border-bottom:1px solid var(--border);padding:8px 0}
 .analysis-module:last-child{border-bottom:none}
-.analysis-header{
-  display:flex;align-items:center;gap:7px;
-}
-.analysis-swatch{
-  width:8px;height:8px;border-radius:50%;flex-shrink:0;
-  transition:opacity .15s;
-}
-.analysis-header input[type=checkbox]{
-  accent-color:var(--accent);width:13px;height:13px;cursor:pointer;flex-shrink:0;
-}
-.analysis-label{
-  font-size:12px;color:var(--text1);cursor:pointer;flex:1;
-  transition:color .12s;
-}
+.analysis-header{display:flex;align-items:center;gap:7px}
+.analysis-swatch{width:8px;height:8px;border-radius:50%;flex-shrink:0;transition:opacity .15s}
+.analysis-header input[type=checkbox]{accent-color:var(--accent);width:13px;height:13px;cursor:pointer;flex-shrink:0}
+.analysis-label{font-size:12px;color:var(--text1);cursor:pointer;flex:1;transition:color .12s}
 .analysis-module.enabled .analysis-label{color:var(--text0)}
-.analysis-params{
-  padding-top:6px;padding-left:15px;
-}
+.analysis-params{padding-top:6px;padding-left:15px}
 .analysis-slider{
   flex:1;-webkit-appearance:none;height:3px;border-radius:2px;
   background:var(--bg3);outline:none;cursor:pointer;
@@ -315,6 +320,7 @@ body{display:flex;flex-direction:column}
   background:var(--accent);border:2px solid var(--bg1);
 }
 .analysis-empty{font-size:12px;color:var(--text2);padding:8px 0}
+.analysis-divider{height:1px;background:var(--border);margin:4px 0 6px}
 
 /* ════════════════════════════════════════════════════════════
    ANNOTATION LIST (in panel)
@@ -322,19 +328,11 @@ body{display:flex;flex-direction:column}
 
 .ann-list{display:flex;flex-direction:column;gap:4px;max-height:180px;overflow-y:auto}
 .ann-list-empty{font-size:11px;color:var(--text2)}
-.ann-list-row{
-  display:flex;align-items:center;gap:7px;padding:5px 6px;
-  border-radius:5px;background:var(--bg2);
-}
+.ann-list-row{display:flex;align-items:center;gap:7px;padding:5px 6px;border-radius:5px;background:var(--bg2)}
 .ann-list-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
 .ann-list-info{flex:1;min-width:0}
-.ann-list-label{
-  display:block;font-size:12px;color:var(--text0);
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-}
+.ann-list-label{display:block;font-size:12px;color:var(--text0);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ann-list-cat{display:block;font-size:10px;color:var(--text2)}
-
-/* Annotation list scrollbar */
 .ann-list::-webkit-scrollbar{width:3px}
 .ann-list::-webkit-scrollbar-track{background:transparent}
 .ann-list::-webkit-scrollbar-thumb{background:var(--border2);border-radius:2px}
@@ -345,8 +343,7 @@ body{display:flex;flex-direction:column}
 
 .ann-overlay{
   position:fixed;inset:0;background:rgba(0,0,0,.6);
-  z-index:200;display:flex;align-items:center;justify-content:center;
-  padding:20px;
+  z-index:200;display:flex;align-items:center;justify-content:center;padding:20px;
 }
 .ann-modal{
   background:var(--bg1);border:1px solid var(--border2);border-radius:10px;
@@ -356,50 +353,22 @@ body{display:flex;flex-direction:column}
 }
 .ann-title{font-size:14px;font-weight:600;color:var(--text0);margin-bottom:2px}
 .ann-field-label{font-size:11px;color:var(--text2);display:block;margin-bottom:3px;text-transform:uppercase;letter-spacing:.05em}
-.ann-input{
-  width:100%;background:var(--bg2);border:1px solid var(--border);
-  border-radius:5px;color:var(--text0);padding:6px 10px;font-size:13px;
-  outline:none;
-}
+.ann-input{width:100%;background:var(--bg2);border:1px solid var(--border);border-radius:5px;color:var(--text0);padding:6px 10px;font-size:13px;outline:none}
 .ann-input:focus{border-color:var(--accent)}
-.ann-select{
-  width:100%;background:var(--bg2);border:1px solid var(--border);
-  border-radius:5px;color:var(--text0);padding:6px 8px;font-size:13px;
-  outline:none;cursor:pointer;
-}
+.ann-select{width:100%;background:var(--bg2);border:1px solid var(--border);border-radius:5px;color:var(--text0);padding:6px 8px;font-size:13px;outline:none;cursor:pointer}
 .ann-select:focus{border-color:var(--accent)}
-.ann-textarea{
-  width:100%;background:var(--bg2);border:1px solid var(--border);
-  border-radius:5px;color:var(--text0);padding:6px 10px;font-size:13px;
-  outline:none;resize:vertical;font-family:inherit;
-}
+.ann-textarea{width:100%;background:var(--bg2);border:1px solid var(--border);border-radius:5px;color:var(--text0);padding:6px 10px;font-size:13px;outline:none;resize:vertical;font-family:inherit}
 .ann-textarea:focus{border-color:var(--accent)}
-
-/* Label row with char counter */
 .ann-label-row{display:flex;align-items:center;gap:6px}
 .ann-label-row .ann-input{flex:1}
 .ann-char-count{font-size:10px;color:var(--text2);white-space:nowrap;flex-shrink:0}
-
-/* Colour swatches */
 .ann-color-wrap{display:flex;gap:7px;flex-wrap:wrap}
-.ann-swatch{
-  width:22px;height:22px;border-radius:50%;border:2px solid transparent;
-  cursor:pointer;transition:transform .1s,border-color .1s;
-  flex-shrink:0;
-}
+.ann-swatch{width:22px;height:22px;border-radius:50%;border:2px solid transparent;cursor:pointer;transition:transform .1s,border-color .1s;flex-shrink:0}
 .ann-swatch:hover{transform:scale(1.15)}
 .ann-swatch.active{border-color:var(--text0);transform:scale(1.1)}
-
-/* Error */
 .ann-error{font-size:12px;color:var(--err)}
-
-/* Footer buttons */
 .ann-footer{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
-.ann-btn{
-  font-size:12px;padding:6px 14px;border-radius:6px;
-  border:1px solid var(--border2);cursor:pointer;
-  transition:background .12s,border-color .12s;
-}
+.ann-btn{font-size:12px;padding:6px 14px;border-radius:6px;border:1px solid var(--border2);cursor:pointer;transition:background .12s,border-color .12s}
 .ann-btn-primary{background:var(--accent2);border-color:var(--accent);color:#fff}
 .ann-btn-primary:hover{background:var(--accent)}
 .ann-btn-ghost{background:var(--bg2);color:var(--text1)}
@@ -411,23 +380,11 @@ body{display:flex;flex-direction:column}
    TOOLTIP
 ════════════════════════════════════════════════════════════ */
 
-/* Tooltip panel rows */
-.tt-time{
-  font-size:11px;color:var(--text2);margin-bottom:6px;
-  font-variant-numeric:tabular-nums;
-}
-.tt-row{
-  display:flex;align-items:center;gap:7px;
-  padding:2px 0;
-}
-.tt-swatch{
-  width:8px;height:8px;border-radius:50%;flex-shrink:0;
-}
+.tt-time{font-size:11px;color:var(--text2);margin-bottom:6px;font-variant-numeric:tabular-nums}
+.tt-row{display:flex;align-items:center;gap:7px;padding:2px 0}
+.tt-swatch{width:8px;height:8px;border-radius:50%;flex-shrink:0}
 .tt-label{font-size:12px;color:var(--text1);flex:1}
-.tt-value{
-  font-size:12px;color:var(--text0);font-variant-numeric:tabular-nums;
-  text-align:right;min-width:48px;
-}
+.tt-value{font-size:12px;color:var(--text0);font-variant-numeric:tabular-nums;text-align:right;min-width:48px}
 
 /* ════════════════════════════════════════════════════════════
    MOBILE  ≤ 700 px
@@ -437,7 +394,6 @@ body{display:flex;flex-direction:column}
   #menu-toggle{display:flex;align-items:center;justify-content:center}
   #topbar-right{display:none}
 
-  /* Panel slides in as overlay */
   #panel{
     position:fixed;top:0;left:0;
     height:100%;width:min(var(--panel-w), 88vw);
@@ -447,21 +403,11 @@ body{display:flex;flex-direction:column}
   #panel.open{transform:translateX(0)}
   #panel-backdrop{display:block}
   #panel-backdrop.visible{opacity:1;pointer-events:auto}
-
   .panel-close-btn{display:block}
-
-  /* Explorer: hide brush on narrow screens */
   .explorer-brush-wrap{display:none}
-
-  /* Dashboard: single column */
   .dash-grid{grid-template-columns:1fr;padding:0 12px 16px}
-
-  /* Status bar: abbreviate */
   #statusbar{gap:8px;font-size:10px}
-  /* Hide lower-priority stats on very small screens */
   #statusbar .stat-item:nth-child(n+5){display:none}
-
-  /* Annotation modal: full-width on mobile */
   .ann-modal{padding:18px 16px}
 }
 
@@ -469,5 +415,5 @@ body{display:flex;flex-direction:column}
   #topbar{padding:0 10px;gap:6px}
   .logo{font-size:12px}
   .tbtn{font-size:11px;padding:4px 8px}
-  .dash-last-val{font-size:18px}
+  .dash-last-val{font-size:20px}
 }

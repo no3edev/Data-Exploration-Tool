@@ -125,7 +125,11 @@ export class Explorer {
 
   _buildLayout() {
     this._container.innerHTML = '';
-    this._container.className  = 'explorer-root';
+    // Do NOT mutate #view's className — create a proper child wrapper instead
+    // so #view retains its own layout role and .explorer-root fills it via
+    // position:absolute; inset:0 (see style.css).
+    this._root = div('explorer-root');
+    this._container.appendChild(this._root);
 
     // ── Left panel ─────────────────────────────────────────────────────────────
     const panel = div('panel', { attrs: { id: 'panel' } });
@@ -231,14 +235,16 @@ export class Explorer {
     this._brushWrap.style.height = BRUSH_HEIGHT + 'px';
     mainArea.appendChild(this._brushWrap);
 
-    // ── Panel backdrop (mobile) ────────────────────────────────────────────────
+    // ── Panel backdrop (mobile) ──────────────────────────────────────────────
+    // Appended to #view (container), NOT to .explorer-root, so it never
+    // participates in the flex row and cannot affect panel/main layout.
     const backdrop = div('', { attrs: { id: 'panel-backdrop' } });
     this._cleanups.push(listen(backdrop, 'click', () => this._closePanel()));
-
-    // ── Assemble ───────────────────────────────────────────────────────────────
     this._container.appendChild(backdrop);
-    this._container.appendChild(panel);
-    this._container.appendChild(mainArea);
+
+    // ── Assemble panel + main into the explorer-root flex row ─────────────────
+    this._root.appendChild(panel);
+    this._root.appendChild(mainArea);
     this._panelEl = panel;
 
     // Menu toggle (topbar hamburger) — wire to this panel
@@ -555,6 +561,9 @@ export class Explorer {
     const state = loadSession();
     if (state && state.channelId === this._channelId && state.fieldNo === this._fieldNo) {
       this._applySession(state);
+    } else {
+      // No saved session for this channel — load last 24 h immediately
+      this._rangePicker.setPreset('24h');
     }
   }
 
