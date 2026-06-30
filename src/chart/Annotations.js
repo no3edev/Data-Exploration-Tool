@@ -7,15 +7,29 @@
  *   - A label tag floating above the diamond
  *
  * Interactions:
- *   - Single click on empty chart area  → place new annotation at nearest sample
- *   - Single click on existing marker   → open editor (ANNOTATION_EDIT_REQUEST)
- *   - Drag on existing marker           → move along time axis, snap to nearest sample
- *   - Double-click on marker            → also opens editor
- *   - Hover on marker                   → highlight line + label
+ *   - Click on empty chart area (no drag)  → place new annotation at nearest sample
+ *   - Click-drag on empty chart area       → pan the chart (unaffected, see below)
+ *   - Scroll                               → zoom the chart (unaffected)
+ *   - Single click on existing marker      → open editor (ANNOTATION_EDIT_REQUEST)
+ *   - Drag on existing marker              → move along time axis, snap to nearest sample
+ *   - Double-click on marker               → also opens editor
+ *   - Hover on marker                      → highlight line + label
  *
- * Architecture: one background rect on _gAnnotations receives click-to-place.
- * Marker <g> elements sit on top and stopPropagation so clicks on them never
- * reach the background. No separate overlay needed.
+ * Architecture: NO separate background rect. Click-to-place is attached
+ * directly to ChartEngine's own zoom rect (chart.getZoomRect()), the same
+ * element that drives pan/zoom — so there is only ever one hit-testing
+ * surface for "empty chart area" and pan/zoom is never blocked.
+ *
+ * Click vs. drag on that shared rect is distinguished via
+ * chart.wasLastGestureADrag(): if the pointer moved past a small threshold
+ * between mousedown and mouseup, the click is treated as the tail end of a
+ * pan and ignored for placement purposes.
+ *
+ * Marker <g> elements are appended into _gAnnotations, which sits above the
+ * zoom rect in paint order, so clicks landing on a marker's own line/hit-area
+ * are captured by the marker (via stopPropagation) before ever reaching the
+ * zoom rect underneath. Clicks on empty space between markers have no
+ * annotation element to hit, so they fall through naturally to the zoom rect.
  */
 
 import { events, EVENTS } from '../utils/events.js';
@@ -94,13 +108,14 @@ export class Annotations {
   }
 
   resize() {
-    this._buildGroup();
+    this._buildGroup();   // already calls _attachClickToPlace() internally
     this._renderRaf();
   }
 
   destroy() {
     this._renderRaf.cancel();
     this._unsubZoom();
+    this._detachClickToPlace();
     if (this._gAnnotations) this._gAnnotations.remove();
   }
 
@@ -109,40 +124,59 @@ export class Annotations {
   _buildGroup() {
     const svg    = this._chart.getSVG();
     const margin = this._chart.getMargin();
-    const { iW, iH } = this._chart.getInnerDims();
 
     svg.select('g.annotations-root').remove();
 
     // Insert annotations group AFTER curves but BEFORE tooltip overlay
-    // so markers render on top of data and below the cursor hairline
+    // so markers render on top of data and below the cursor hairline.
+    // No background rect here — click-to-place attaches to the chart's
+    // own zoom rect instead (see _attachClickToPlace).
     this._gAnnotations = svg.insert('g', 'g.tooltip-cursor')
       .attr('class', 'annotations-root')
       .attr('transform', `translate(${margin.left},${margin.top})`);
 
-    // Background rect — catches clicks on empty chart area for placement.
-    // Marker <g> elements stopPropagation so this only fires on empty space.
-    this._bgRect = this._gAnnotations.append('rect')
-      .attr('class', 'ann-bg')
-      .attr('width',  iW)
-      .attr('height', iH)
-      .attr('fill',   'transparent')
-      .style('cursor', 'crosshair');
+    this._attachClickToPlace();
+  }
 
-    this._bgRect.on('click', (e) => {
+  // ── Click-to-place (shares ChartEngine's zoom rect) ───────────────────────
+
+  /**
+   * Attach a click listener to the chart's own zoom/pan rect.
+   * A namespaced listener avoids clobbering ChartEngine's internal
+   * zoom/wheel/dblclick handlers on the same element.
+   */
+  _attachClickToPlace() {
+    const zoomRect = this._chart.getZoomRect();
+    if (!zoomRect) return;
+
+    // Detach any previous listener first (resize rebuilds the rect)
+    this._detachClickToPlace();
+    this._zoomRectRef = zoomRect;
+
+    zoomRect.on('click.annplace', (e) => {
       if (this._dragging) return;
-      e.stopPropagation();
+      // A click that ends a pan gesture should not place a marker
+      if (this._chart.wasLastGestureADrag()) return;
       this._placeAnnotationAtEvent(e);
     });
   }
 
-  // ── Click-to-place ─────────────────────────────────────────────────────────
+  _detachClickToPlace() {
+    if (this._zoomRectRef) {
+      this._zoomRectRef.on('click.annplace', null);
+      this._zoomRectRef = null;
+    }
+  }
 
   _placeAnnotationAtEvent(e) {
     const xs      = this._chart.getXScale();
     const samples = this._chart._samples;
     if (!xs || !samples?.length) return;
 
-    const [mx]    = d3.pointer(e, this._gAnnotations.node());
+    // Coordinates relative to the zoom rect == relative to the plot area,
+    // same frame the x scale expects (no margin offset needed here since
+    // the zoom rect itself is already translated into plot space).
+    const [mx]    = d3.pointer(e, this._chart.getZoomRect().node());
     const tCursor = xs.invert(mx);
     const snapped = this._snapToSample(tCursor, samples);
     if (!snapped) return;
@@ -241,14 +275,14 @@ export class Annotations {
     let startX  = 0;
     let didDrag = false;
 
-    // Stop all events from bubbling to the background placement rect
-    g.on('click.stop dblclick.stop mousedown.stop', (e) => {
-      e.stopPropagation();
-    });
+    // Note: no stopPropagation needed for bubbling concerns. The annotations
+    // group and the chart's zoom rect are sibling SVG elements (not
+    // ancestor/descendant), so a click can only ever land on one of them —
+    // there is nothing to bubble into.
 
     // ── Single click → open editor ────────────────────────────────────────────
     g.on('click', (e) => {
-      e.stopPropagation();
+      e.stopPropagation();   // prevent native double-click text selection
       if (didDrag) return;   // drag just ended — don't open editor
       events.emit(EVENTS.ANNOTATION_EDIT_REQUEST, { annotation: { ...ann } });
     });

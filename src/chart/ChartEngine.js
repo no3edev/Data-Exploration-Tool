@@ -66,6 +66,12 @@ export class ChartEngine {
     this._ztX       = d3.zoomIdentity;
     this._ztY       = d3.zoomIdentity;
 
+    // Click-vs-drag discrimination on the zoom rect.
+    // Tracks pointer-down position so a subsequent click can be classified
+    // as a true click (place marker) or the tail end of a pan (ignore).
+    this._gestureStart   = null;   // [x, y] at mousedown, or null
+    this._gestureWasDrag = false;  // true once movement exceeds threshold
+
     // Throttled render — collapses rapid zoom events to one frame
     this._renderRaf = throttleRaf(() => this._render());
 
@@ -182,6 +188,32 @@ export class ChartEngine {
   setInteractionLocked(locked) {
     if (!this._zoomRect) return;
     this._zoomRect.style('pointer-events', locked ? 'none' : null);
+  }
+
+  /**
+   * Return the underlying D3 selection for the zoom/pan overlay rect.
+   * Used by Annotations.js to attach a click-to-place handler on the
+   * same element that drives pan/zoom, so click and drag can share
+   * one hit-testing surface instead of stacking competing rects.
+   *
+   * @returns {d3.Selection|null}
+   */
+  getZoomRect() {
+    return this._zoomRect ?? null;
+  }
+
+  /**
+   * Whether the most recently completed pointer gesture on the zoom rect
+   * involved movement past the drag threshold (i.e. was a pan, not a click).
+   *
+   * Call this from a 'click' handler attached to the same zoom rect to
+   * distinguish "user clicked to place a marker" from "user just finished
+   * panning and the click fired at gesture end".
+   *
+   * @returns {boolean}
+   */
+  wasLastGestureADrag() {
+    return this._gestureWasDrag;
   }
 
   /**
@@ -401,6 +433,33 @@ export class ChartEngine {
 
     // Double-click → reset zoom
     this._zoomRect.on('dblclick', () => this.resetZoom());
+
+    // ── Click-vs-drag gesture tracking ──────────────────────────────────────
+    // Runs alongside D3's own zoom/drag handling (does not call
+    // preventDefault/stopPropagation) so panning is unaffected. Records
+    // whether the pointer moved past DRAG_PX between mousedown and mouseup
+    // so a 'click' listener elsewhere (Annotations.js) can tell a true
+    // click apart from the click event that fires at the end of a pan.
+    const DRAG_PX = 4;
+
+    this._zoomRect.on('mousedown.gesture', (e) => {
+      this._gestureStart   = [e.clientX, e.clientY];
+      this._gestureWasDrag = false;
+    });
+
+    this._zoomRect.on('mousemove.gesture', (e) => {
+      if (!this._gestureStart) return;
+      const dx = e.clientX - this._gestureStart[0];
+      const dy = e.clientY - this._gestureStart[1];
+      if (Math.hypot(dx, dy) > DRAG_PX) this._gestureWasDrag = true;
+    });
+
+    this._zoomRect.on('mouseup.gesture', () => {
+      this._gestureStart = null;
+      // _gestureWasDrag intentionally left as-is here; the 'click' event
+      // fires immediately after 'mouseup' for the same gesture, so the
+      // consumer reads wasLastGestureADrag() during its click handler.
+    });
 
     // Sync the D3 zoom behaviour's internal state with our stored transforms
     this._syncZoomToTransforms();

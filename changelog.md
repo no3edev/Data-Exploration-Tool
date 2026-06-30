@@ -11,7 +11,7 @@ All notable changes to ThingSpeak Sensor Explorer are documented here.
 - **Drag to reposition:** grab any marker and drag it left or right along the time axis; position snaps to the nearest sample; zoom in first to fine-tune placement
 - **Click to edit:** single click on an existing marker opens the annotation editor modal pre-filled with its current values
 - **Placement defaults:** subsequent click-to-place annotations inherit the colour and category of the last saved annotation
-- `Annotations.js` — full rewrite with correct SVG interaction model: single background rect for click-to-place, marker `<g>` elements with `stopPropagation` for isolated interaction, D3 drag with configurable threshold, `setPlacementDefaults()`
+- `Annotations.js` — marker `<g>` elements with hover highlight, D3 drag with configurable threshold, `setPlacementDefaults()` (see also the pan/zoom fix below, which superseded the original click-to-place architecture)
 - `ChartEngine.js` — `setInteractionLocked(bool)` method disables zoom/pan rect during marker drag to prevent competing interactions
 - `events.js` — `ANNOTATION_EDIT_REQUEST` event added to catalogue
 
@@ -54,6 +54,15 @@ All notable changes to ThingSpeak Sensor Explorer are documented here.
 ### Fixed — Explorer default data load
 - Opening a channel from the Dashboard showed an empty chart until the user manually selected a date range
 - `Explorer._tryRestoreSession()` now falls through to `setPreset('24h')` when no saved session exists for the channel
+
+### Fixed — Chart pan/zoom blocked by click-to-place
+- Adding click-to-place support for annotations introduced a regression: a separate transparent `rect.ann-bg` sat on top of `ChartEngine`'s own zoom rect and intercepted all mouse events, so dragging to pan and scrolling to zoom stopped working on the main chart entirely (only the overview brush below it still responded)
+- Removed `rect.ann-bg`. Click-to-place now attaches a namespaced `click.annplace` listener directly to `ChartEngine`'s existing zoom rect via the new `getZoomRect()` getter, instead of stacking a second hit-testing surface on top of it
+- A true click (place marker) is distinguished from the click that naturally fires at the end of a pan gesture using the new `wasLastGestureADrag()` check — tracks pointer movement between `mousedown` and `mouseup`, threshold 4px
+- Marker click / double-click / drag interactions are unaffected — they live on sibling `<g>` elements that intercept their own clicks through normal SVG hit-testing, independent of the zoom rect
+- `ChartEngine.js` — `getZoomRect()`, `wasLastGestureADrag()`, internal gesture-tracking listeners (`mousedown.gesture`, `mousemove.gesture`, `mouseup.gesture`) namespaced to coexist with D3's own zoom/wheel/dblclick handlers on the same element
+- `Annotations.js` — removed background rect entirely; `_attachClickToPlace()` / `_detachClickToPlace()` manage the shared listener, re-attached correctly after every `ChartEngine.resize()` rebuild
+- `style.css` — removed dead `.ann-bg` rule; click-to-place cursor now comes from `ChartEngine`'s own `.zoom-rect` style
 
 ---
 

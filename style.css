@@ -341,10 +341,9 @@ body{display:flex;flex-direction:column}
    ANNOTATION CHART INTERACTIONS
 ════════════════════════════════════════════════════════════ */
 
-/* Background rect — click on empty area places a new annotation */
-.ann-bg{
-  cursor:crosshair;
-}
+/* Click-to-place cursor lives on ChartEngine's own zoom rect
+   (.zoom-rect, set inline in ChartEngine.js) — no separate
+   background element here anymore. */
 
 /* Marker group — grab cursor on hover, grabbing while dragging */
 .annotation{
