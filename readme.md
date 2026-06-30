@@ -9,19 +9,21 @@ A responsive single-page web application for exploring IoT sensor data from Thin
 ## Features
 
 **Dashboard**
-- Card grid showing all configured channels at a glance
+- Card grid showing all configured channels at a glance — click anywhere on a card to open it
 - D3 micro sparkline per card (last 50 readings)
-- Live status badge — `ONLINE` / `DELAYED` / `OFFLINE` based on last entry age
-- Last value, trend arrow, and 24 h min/mean/max statistics
+- Live status badge — `ONLINE` / `DELAYED` / `OFFLINE` based on last entry age, shown in the card footer
+- Last value, trend arrow, and 24 h min/mean/max statistics (subdued, secondary styling)
 - Auto-refresh every 60 seconds; manual refresh via topbar button
 
 **Channel Explorer**
+- Opens with the last 24 hours loaded automatically — no manual range selection needed
 - High-performance D3 line chart with independent X and Y pan/zoom
 - Scroll to zoom X axis; Shift+scroll to zoom Y axis; drag to pan; double-click to reset
 - Overview timeline (brush) stays in sync with the main chart in both directions
 - Synchronized cursor — hairline, per-series dots, and floating tooltip panel
 - Preset date ranges: 1h / 6h / 24h / 7d / 30d / All
 - Custom date/time range with datetime-local inputs
+- **Raw data toggle** — hide the primary series to view analysis overlays in isolation
 
 **Analysis overlays** (toggleable, with parameter sliders)
 - Moving average (centred, configurable window)
@@ -31,14 +33,18 @@ A responsive single-page web application for exploring IoT sensor data from Thin
 - Derivative dv/dt (per second / minute / hour)
 - Min/Max markers — live horizontal reference lines for the visible range
 
-**Annotations**
-- Add markers at any timestamp with label, category, colour, and comment
-- Four categories: Event / Anomaly / Maintenance / Note
-- Click any marker on the chart to edit or delete
+**Annotations** — fully interactive, directly on the chart
+- **Click anywhere on empty chart area** to place a new marker instantly at the nearest sample — no form required
+- **Drag any marker** left or right to reposition it; snaps to the nearest sample as you move; zoom in first to fine-tune placement after a rough initial placement
+- **Click an existing marker** to open the editor modal, pre-filled with its current values (label, category, colour, comment)
+- Delete from inside the editor modal
+- Four categories: Event / Anomaly / Maintenance / Note, each with a default colour
+- New markers inherit the colour and category last used, so placing several related markers in a row is fast
+- Pan (drag) and zoom (scroll) on the chart are unaffected — a true click places a marker, a click that ends a drag does not
 - Annotations persist in the session
 
 **Session & export**
-- Save / load / reset full explorer state (channel, range, layers, annotations, zoom) via `localStorage`
+- Save / load / reset full explorer state (channel, range, layers + parameters, annotations, zoom, raw data visibility) via `localStorage`
 - JSON export: raw samples, active analysis layer outputs, annotations, visible-range statistics, and metadata
 
 ---
@@ -132,6 +138,8 @@ Every analysis module is a pure function: `(samples, params) => samples`. It can
 ```
 index.html                   Application shell
 style.css                    All styles (base tokens + component classes)
+README.md                    This file
+CHANGELOG.md                 Version history, grouped by Added / Changed / Fixed
 src/
 ├── config.js                Channel list and polling constants
 ├── router.js                Hash-based router (#dashboard / #channel/:id/:field)
@@ -159,7 +167,7 @@ src/
 │   ├── ChartEngine.js       D3 SVG — scales, zoom, grid, axes, series, overlay layers
 │   ├── Brush.js             Overview timeline with bidirectional sync
 │   ├── Tooltip.js           Synchronized cursor, hairline, dots, floating panel
-│   ├── Annotations.js       Annotation marker rendering and click interaction
+│   ├── Annotations.js       Marker rendering, click-to-place, drag-to-move, click-to-edit
 │   └── MinMaxMarkers.js     Visible-range min/max reference lines
 │
 └── ui/
@@ -243,13 +251,23 @@ The JSON export (Explorer → Export JSON) contains:
 
 ---
 
+## Chart interactions
+
+| Action | Result |
+|---|---|
+| Scroll | Zoom X axis |
+| Shift + scroll | Zoom Y axis |
+| Drag (empty area) | Pan |
+| Double-click (empty area) | Reset zoom |
+| Click (empty area, no drag) | Place a new annotation marker at the nearest sample |
+| Click on a marker | Open the annotation editor, pre-filled |
+| Drag a marker | Move it along the time axis, snapping to the nearest sample |
+
+Pan/zoom and click-to-place share the same hit area — `ChartEngine`'s zoom rect — rather than two stacked elements competing for events. A click is classified as "place a marker" only if the pointer moved less than 4px between mousedown and mouseup (`ChartEngine.wasLastGestureADrag()`); anything past that threshold is treated as a pan. There is no separate "mode" to switch between, and marker hover/click/drag is unaffected since markers live in their own SVG group with independent hit-testing.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |
 |---|---|
-| Double-click chart | Reset zoom |
-| Shift + scroll | Zoom Y axis |
-| Scroll | Zoom X axis |
-| Drag | Pan |
-| Ctrl/Cmd + Enter | Save annotation (in modal) |
+| Ctrl/Cmd + Enter | Save annotation (in editor modal) |
 | Escape | Close annotation modal |
