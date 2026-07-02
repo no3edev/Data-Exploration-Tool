@@ -6,6 +6,12 @@ A responsive single-page web application for exploring IoT sensor data from Thin
 
 ---
 
+## Getting started
+
+[RUN DEMO](https://no3edev.github.io/Data-Exploration-Tool/)
+
+---
+
 ## Features
 
 **Dashboard**
