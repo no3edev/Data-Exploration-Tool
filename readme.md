@@ -1,8 +1,12 @@
-# ThingSpeak Sensor Explorer
+# ThingSpeak Data Explorer
 
 A responsive single-page web application for exploring IoT sensor data from ThingSpeak channels. Built with vanilla JavaScript, D3.js, HTML, and CSS — no build step, no framework, no bundler.
 
-![Dark panel aesthetic with blue accent, channel cards, and an interactive D3 line chart]
+---
+
+## Getting started
+
+[RUN DEMO](https://no3edev.github.io/Data-Exploration-Tool/)
 
 ---
 
@@ -51,7 +55,7 @@ A responsive single-page web application for exploring IoT sensor data from Thin
 
 ---
 
-## Getting started
+## Run locally 
 
 No install required. Serve the project root with any static file server.
 
