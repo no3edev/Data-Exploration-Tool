@@ -2,8 +2,6 @@
 
 A responsive single-page web application for exploring IoT sensor data from ThingSpeak channels. Built with vanilla JavaScript, D3.js, HTML, and CSS — no build step, no framework, no bundler.
 
-![Dark panel aesthetic with blue accent, channel cards, and an interactive D3 line chart]
-
 ---
 
 ## Getting started
