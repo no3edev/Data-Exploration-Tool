@@ -6,6 +6,19 @@ All notable changes to ThingSpeak Sensor Explorer are documented here.
 
 ## [Unreleased]
 
+### Added — Peak Detector analysis module
+- New analysis module using **topographic prominence** — a robust, scale-independent detection method, not a naive local-maximum test. A small bump on the shoulder of a larger peak is correctly rejected regardless of its absolute height; a genuine spike is detected regardless of the channel's units or magnitude
+- Each detected peak reports: start/peak/end **index**, start/peak/end **timestamp**, **peak value**, **baseline**, **height**, **prominence**, **width** (samples), **duration**, and **area** (trapezoidal integral over elapsed seconds, baseline-relative)
+- Optional **smoothing** parameter locates peak candidates robustly against sensor noise without ever altering the values used to measure them — every candidate is snapped back to the true raw local maximum before any metric is computed, so all reported numbers reflect the original, unmodified signal
+- **Non-maximum suppression** (`minDistance`) correctly separates neighbouring peaks — the most prominent peak in a cluster wins rather than noise splitting one real event into several detections
+- Peak boundaries determined via **baseline crossing**: walks outward from the apex until the signal drops to the topographic key-col level, so height/width/duration/area are all derived from one consistent baseline
+- Five tunable parameters: `minHeight`, `minProminence`, `minWidth`, `minDistance`, `smoothing` (`enabled` honoured internally for programmatic/session control, intentionally not duplicated as a slider since the panel's own per-module checkbox already provides it)
+- `src/analysis/peakDetector.js` — zero dependencies beyond `registry.js`, matching the same zero-dependency purity as `movingAverage.js`, `gaussian.js`, `savitzkyGolay.js`, `normalize.js`, `derivative.js`
+- `detectPeaks(samples, params)` exported directly — usable without going through the registry wrapper, e.g. for a future peaks table or tests
+- `peaksToAnnotations(peaks, opts)` exported — converts detected peaks into the exact annotation object shape (`{id, t, label, category, color, comment}`) already understood by `Annotations.js`, `AnnotationEditor.js`, session save/load, and JSON export; each comment summarises height, prominence, width, duration, and area in one line. This is the integration point with the existing annotation/label system — rendering peaks on the chart by default (read-only overlay vs. an explicit "add to annotations" action) is an open UX decision, not yet wired into `Explorer.js`
+- `ALGORITHMS` map + `detectPeaks()` dispatcher — a future alternative detection strategy (e.g. wavelet-based) can be added as one function plus one map entry, with no changes needed to the registry, the UI panel, or any other analysis module
+- `src/analysis/index.js` — one import line registers the module, following the established one-file-plus-one-import pattern
+
 ### Added — Interactive annotation markers
 - **Click-to-place:** single click anywhere on the chart places a new annotation at the nearest sample timestamp instantly, with no form required
 - **Drag to reposition:** grab any marker and drag it left or right along the time axis; position snaps to the nearest sample; zoom in first to fine-tune placement

@@ -9,6 +9,7 @@ A responsive single-page web application for exploring IoT sensor data from Thin
 ## Features
 
 **Dashboard**
+
 - Card grid showing all configured channels at a glance — click anywhere on a card to open it
 - D3 micro sparkline per card (last 50 readings)
 - Live status badge — `ONLINE` / `DELAYED` / `OFFLINE` based on last entry age, shown in the card footer
@@ -16,6 +17,7 @@ A responsive single-page web application for exploring IoT sensor data from Thin
 - Auto-refresh every 60 seconds; manual refresh via topbar button
 
 **Channel Explorer**
+
 - Opens with the last 24 hours loaded automatically — no manual range selection needed
 - High-performance D3 line chart with independent X and Y pan/zoom
 - Scroll to zoom X axis; Shift+scroll to zoom Y axis; drag to pan; double-click to reset

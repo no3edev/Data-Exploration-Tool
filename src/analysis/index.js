@@ -19,3 +19,4 @@ import './gaussian.js';
 import './savitzkyGolay.js';
 import './normalize.js';
 import './derivative.js';
+import './peakDetector.js';
