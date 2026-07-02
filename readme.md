@@ -53,7 +53,7 @@ A responsive single-page web application for exploring IoT sensor data from Thin
 
 ---
 
-## Getting started
+## Run locally 
 
 No install required. Serve the project root with any static file server.
 
