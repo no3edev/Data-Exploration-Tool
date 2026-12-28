@@ -20,10 +20,15 @@
  *     StatsPanel       → live visible-range statistics
  *
  * Data flow:
- *   RANGE_CHANGE → loadRange() → chart.setData() → runAll() → chart.setLayer()
+ *   RANGE_CHANGE → (presets: getLastEntry() → anchor) → loadRange()
+ *                  → chart.setData() → runAll() → chart.setLayer()
  *   LAYER_TOGGLE / LAYER_PARAMS → runAll() → chart.setLayer() / removeLayer()
  *   ANNOTATION_ADD / DELETE → annotations array → Annotations.setAnnotations()
- *   ZOOM_RESET → DateRangePicker.setPreset() (re-emits RANGE_CHANGE)
+ *   ZOOM_RESET → DateRangePicker re-emits RANGE_CHANGE
+ *
+ * A field always opens on the DEFAULT_PRESET window ending at its last
+ * entry. A saved session restores annotations and analysis on open; its
+ * date range is applied only by the Load button.
  *
  * Usage:
  *   const explorer = new Explorer(containerEl, { channelId, fieldNo });
@@ -41,9 +46,10 @@ import { AnalysisPanel }     from './AnalysisPanel.js';
 import { AnnotationEditor }  from './AnnotationEditor.js';
 import { StatsPanel }        from './StatsPanel.js';
 
-import { loadRange, getChannelInfo } from '../data/thingspeak.js';
+import { loadRange, getLastEntry,
+         getChannelInfo }          from '../data/thingspeak.js';
 import { saveSession, loadSession,
-         clearSession, exportJSON,
+         exportJSON,
          defaultState }              from '../data/session.js';
 import { run, runAll,
          list as listModules }       from '../analysis/registry.js';
@@ -52,11 +58,14 @@ import { events, EVENTS }   from '../utils/events.js';
 import { el, div, btn,
          listen, setVisible } from '../utils/dom.js';
 import { formatWithUnit }    from '../utils/format.js';
-import { CHANNELS }          from '../config.js';
+import { connections }       from '../data/connections.js';
 
 // ── Layout heights ─────────────────────────────────────────────────────────────
 
 const BRUSH_HEIGHT = 80;   // px reserved for the overview timeline
+
+const DEFAULT_PRESET = '30d';
+const ALL_START      = new Date(Date.UTC(2010, 0, 1));   // start of the "All" range
 
 export class Explorer {
   /**
@@ -70,16 +79,20 @@ export class Explorer {
     this._channelId = Number(opts.channelId);
     this._fieldNo   = Number(opts.fieldNo)   || 1;
 
-    // Look up channel config
-    this._channelCfg = CHANNELS.find(
-      (c) => c.id === this._channelId && c.field === this._fieldNo
-    ) ?? { id: this._channelId, field: this._fieldNo, label: `Channel ${this._channelId}`, unit: '' };
+    // The field as described on the Connect screen
+    const channel = connections.get(this._channelId);
+    const field   = channel?.fields.find((f) => f.fieldNo === this._fieldNo);
+    this._channelCfg = {
+      apiKey: channel?.apiKey ?? '',
+      label:  field?.label ?? `Field ${this._fieldNo}`,
+      unit:   field?.unit  ?? '',
+    };
 
     // State
     this._samples      = [];      // raw loaded samples
     this._annotations  = [];
     this._channelInfo  = null;
-    this._loading      = false;
+    this._loadAbort    = null;    // AbortController of the newest load
     this._cleanups     = [];
 
     // Sub-components (set in _mountComponents)
@@ -105,6 +118,8 @@ export class Explorer {
   // ── Public API ─────────────────────────────────────────────────────────────
 
   destroy() {
+    this._loadAbort?.abort();
+    clearTimeout(this._statusTimer);
     this._cleanups.forEach((fn) => fn());
     this._cleanups = [];
 
@@ -157,6 +172,8 @@ export class Explorer {
     rangeSection.appendChild(el('span', { cls: 'psec-label', text: 'Date range' }));
     this._rangePickerEl = div('range-picker-mount');
     rangeSection.appendChild(this._rangePickerEl);
+    this._rangeNoticeEl = el('p', { cls: 'explorer-session-status status-msg-error' });
+    rangeSection.appendChild(this._rangeNoticeEl);
     panel.appendChild(rangeSection);
 
     // Analysis section
@@ -173,6 +190,7 @@ export class Explorer {
     this._cleanups.push(
       listen(mmCheck, 'change', () => this._minMax?.setEnabled(mmCheck.checked))
     );
+    this._mmCheck = mmCheck;
     mmRow.appendChild(mmCheck);
     mmRow.appendChild(mmLabel);
     panel.appendChild(mmRow);
@@ -238,9 +256,10 @@ export class Explorer {
     // ── Panel backdrop (mobile) ──────────────────────────────────────────────
     // Appended to #view (container), NOT to .explorer-root, so it never
     // participates in the flex row and cannot affect panel/main layout.
-    const backdrop = div('', { attrs: { id: 'panel-backdrop' } });
+    // The backdrop is part of index.html
+    const backdrop = document.getElementById('panel-backdrop');
     this._cleanups.push(listen(backdrop, 'click', () => this._closePanel()));
-    this._container.appendChild(backdrop);
+    this._cleanups.push(() => backdrop.classList.remove('visible'));
 
     // ── Assemble panel + main into the explorer-root flex row ─────────────────
     this._root.appendChild(panel);
@@ -283,7 +302,7 @@ export class Explorer {
 
     // Date range picker
     this._rangePicker = new DateRangePicker(this._rangePickerEl, {
-      defaultPreset: '24h',
+      defaultPreset: DEFAULT_PRESET,
     });
 
     // Analysis panel
@@ -312,7 +331,7 @@ export class Explorer {
     this._cleanups.push(
       // Date range changed → load data
       events.on(EVENTS.RANGE_CHANGE, ({ start, end, preset }) => {
-        this._loadData(start, end);
+        this._loadData(start, end, preset);
       }),
 
       // Analysis layer toggled
@@ -357,21 +376,48 @@ export class Explorer {
 
   // ── Data loading ───────────────────────────────────────────────────────────
 
-  async _loadData(start, end) {
-    if (this._loading) return;
-    this._loading = true;
-    setVisible(this._loadingEl, true);
+  /**
+   * Load a range into the chart. A newer call cancels an older one.
+   * Preset ranges are moved to end at the field's last entry, which is
+   * looked up each time so that live channels stay current.
+   */
+  async _loadData(start, end, preset) {
+    this._loadAbort?.abort();
+    const controller = new AbortController();
+    const { signal } = controller;
+    this._loadAbort = controller;
+
+    const apiKey = this._channelCfg.apiKey ?? '';
+    this._rangeNoticeEl.textContent = '';
+    this._showOverlay('Loading…');
 
     try {
+      if (preset) {
+        const last = await getLastEntry(this._channelId, this._fieldNo, apiKey, { signal });
+        if (signal.aborted) return;
+        this._rangePicker.setAnchor(last?.t ?? null);
+        if (last) {
+          if (start) start = new Date(last.t.getTime() - (end - start));
+          end = last.t;
+        }
+      }
+
       const samples = await loadRange(
         this._channelId,
         this._fieldNo,
-        start ?? new Date(Date.now() - 86_400_000),
+        start ?? ALL_START,
         end   ?? new Date(),
-        { apiKey: this._channelCfg.apiKey ?? '' }
+        {
+          apiKey,
+          signal,
+          onProgress: (n) => this._showOverlay(`Loading… ${n.toLocaleString()} entries`),
+        }
       );
+      if (signal.aborted) return;
 
       this._samples = samples;
+      // Drop old overlays first so they cannot affect the new scales
+      this._chart.clearLayers();
       this._chart.setData(samples);
       this._brush.setData(samples);
       this._minMax.setData(samples);
@@ -381,12 +427,25 @@ export class Explorer {
       // Re-run all active analysis layers on new data
       this._runActiveAnalysis();
 
+      this._showOverlay(samples.length ? '' : 'No data in this range.');
+      if (samples.truncated) {
+        this._rangeNoticeEl.textContent =
+          'Too much data to load in one go: the oldest readings in this range are missing.';
+      }
+
     } catch (err) {
-      this._showSessionStatus(`Load failed: ${err.message}`, 'error');
-    } finally {
-      this._loading = false;
-      setVisible(this._loadingEl, false);
+      if (signal.aborted) return;
+      const msg = `Load failed: ${err.message}`;
+      // With nothing on the chart, say so there; otherwise keep the chart clear
+      this._showOverlay(this._samples.length ? '' : msg);
+      this._rangeNoticeEl.textContent = msg;
     }
+  }
+
+  /** Show a message over the chart; an empty string hides it. */
+  _showOverlay(text) {
+    this._loadingEl.textContent = text;
+    setVisible(this._loadingEl, Boolean(text));
   }
 
   async _loadChannelInfo() {
@@ -417,6 +476,8 @@ export class Explorer {
         color: mod?.color ?? '#f5a623',
         dash:  mod?.dash  ?? '',
         label: mod?.label ?? id,
+        axis:    mod?.axis    ?? 'left',
+        markers: mod?.markers ?? false,
       });
       this._tooltip.setLayers(this._buildLayerMap());
     } catch (err) {
@@ -446,6 +507,8 @@ export class Explorer {
         color: mod?.color ?? '#f5a623',
         dash:  mod?.dash  ?? '',
         label: mod?.label ?? id,
+        axis:    mod?.axis    ?? 'left',
+        markers: mod?.markers ?? false,
       });
     }
     this._tooltip.setLayers(this._buildLayerMap());
@@ -485,12 +548,14 @@ export class Explorer {
       category: annotation.category,
       label:    annotation.label,
     });
+    this._autosaveAnnotations();
   }
 
   _deleteAnnotation(id) {
     this._annotations = this._annotations.filter((a) => a.id !== id);
     this._annRenderer.setAnnotations(this._annotations);
     this._renderAnnotationList();
+    this._autosaveAnnotations();
   }
 
   _renderAnnotationList() {
@@ -540,6 +605,7 @@ export class Explorer {
       dateRange:      this._rangePicker?.getRange() ?? defaultState().dateRange,
       analysisLayers: Object.entries(this._analysisPanel?.getLayerState() ?? {})
         .map(([id, s]) => ({ id, ...s })),
+      minMax:         this._mmCheck.checked,
       annotations:    this._annotations,
       zoomTransform:  this._chart?._ztX
         ? { k: this._chart._ztX.k, x: this._chart._ztX.x, y: this._chart._ztX.y }
@@ -549,32 +615,39 @@ export class Explorer {
     };
   }
 
+  /** Keep annotations without waiting for Save; other settings stay as saved. */
+  _autosaveAnnotations() {
+    const ids   = { channelId: this._channelId, fieldNo: this._fieldNo };
+    const saved = loadSession(this._channelId, this._fieldNo) ?? defaultState(ids);
+    if (!saveSession({ ...saved, annotations: this._annotations })) {
+      this._showSessionStatus('Annotation could not be saved.', 'error');
+    }
+  }
+
   _saveSession() {
     const ok = saveSession(this._buildSessionState());
     this._showSessionStatus(ok ? 'Session saved.' : 'Save failed (storage full?)', ok ? 'ok' : 'error');
   }
 
   _loadSavedSession() {
-    const state = loadSession();
+    const state = loadSession(this._channelId, this._fieldNo);
     if (!state) {
       this._showSessionStatus('No saved session found.', 'error');
       return;
     }
     this._applySession(state);
+    this._applyDateRange(state.dateRange);
     this._showSessionStatus('Session restored.', 'ok');
   }
 
   _tryRestoreSession() {
-    // Silently try to restore on mount — does not show status message
-    const state = loadSession();
-    if (state && state.channelId === this._channelId && state.fieldNo === this._fieldNo) {
-      this._applySession(state);
-    } else {
-      // No saved session for this channel — load last 24 h immediately
-      this._rangePicker.setPreset('24h');
-    }
+    // Restore annotations and analysis, then open on the default window
+    const state = loadSession(this._channelId, this._fieldNo);
+    if (state) this._applySession(state);
+    this._rangePicker.setPreset(DEFAULT_PRESET);
   }
 
+  /** Apply everything in a saved session except its date range. */
   _applySession(state) {
     // Annotations
     this._annotations = state.annotations ?? [];
@@ -589,34 +662,54 @@ export class Explorer {
       this._analysisPanel.setLayerState(layerMap);
     }
 
-    // Raw data visibility
-    if (state.rawDataVisible === false) {
-      this._analysisPanel?.setRawDataVisible(false);
-      this._chart?.setDataVisible(false);
-    }
+    // Raw data visibility and Min/Max markers
+    this._analysisPanel.setRawDataVisible(state.rawDataVisible);
+    this._chart.setDataVisible(state.rawDataVisible);
+    this._mmCheck.checked = state.minMax;
+    this._minMax.setEnabled(state.minMax);
+  }
 
-    // Date range — emit RANGE_CHANGE which triggers data load
-    if (state.dateRange?.preset) {
-      this._rangePicker.setPreset(state.dateRange.preset);
-    } else if (state.dateRange?.start && state.dateRange?.end) {
+  /** Apply a saved date range — emits RANGE_CHANGE, which loads the data. */
+  _applyDateRange(dateRange) {
+    if (dateRange?.preset) {
+      this._rangePicker.setPreset(dateRange.preset);
+    } else if (dateRange?.start && dateRange?.end) {
       this._rangePicker.setCustomRange(
-        new Date(state.dateRange.start),
-        new Date(state.dateRange.end)
+        new Date(dateRange.start),
+        new Date(dateRange.end)
       );
     }
   }
 
+  /**
+   * Return to the view the field opens with: default window, raw data only.
+   * Annotations are kept, both on screen and in a saved session.
+   */
   _resetSession() {
-    clearSession();
-    this._annotations = [];
-    this._annRenderer.setAnnotations([]);
-    this._renderAnnotationList();
-    this._analysisPanel.setLayerState({});
+    this._analysisPanel.setLayerState(Object.fromEntries(
+      listModules().map((m) => [m.id, { enabled: false, params: {} }])
+    ));
     this._analysisPanel.setRawDataVisible(true);
     this._chart.clearLayers();
     this._chart.setDataVisible(true);
-    this._rangePicker.setPreset('24h');
-    this._showSessionStatus('Session reset.', 'ok');
+    this._tooltip.setLayers({});
+    this._mmCheck.checked = false;
+    this._minMax.setEnabled(false);
+
+    const saved = loadSession(this._channelId, this._fieldNo);
+    if (saved) {
+      saveSession({
+        ...saved,
+        analysisLayers: [],
+        rawDataVisible: true,
+        minMax:         false,
+        dateRange:      { preset: DEFAULT_PRESET },
+        zoomTransform:  null,
+      });
+    }
+
+    this._rangePicker.setPreset(DEFAULT_PRESET);
+    this._showSessionStatus('View reset.', 'ok');
   }
 
   _exportJSON() {

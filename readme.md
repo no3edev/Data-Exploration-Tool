@@ -12,31 +12,36 @@ A responsive single-page web application for exploring IoT sensor data from Thin
 
 ## Features
 
+**Connect screen**
+
+- Add any number of channels, each with its Channel ID and, if private, its Read API key
+- Tick the fields to show; units are guessed from field names and can be edited
+- Keys stay in memory unless **Remember on this device** is ticked
+
 **Dashboard**
 
-- Card grid showing all configured channels at a glance — click anywhere on a card to open it
-- D3 micro sparkline per card (last 50 readings)
-- Live status badge — `ONLINE` / `DELAYED` / `OFFLINE` based on last entry age, shown in the card footer
-- Last value, trend arrow, and 24 h min/mean/max statistics (subdued, secondary styling)
-- Auto-refresh every 60 seconds; manual refresh via topbar button
+- Cards for the ticked fields, grouped under each channel name
+- Sparkline (last 50 readings), last value, trend arrow, and min/mean/max of those readings
+- Status badge — `ONLINE` / `DELAYED` / `OFFLINE` — based on the age of the last value
+- One request per channel, refreshed every 60 seconds or with the topbar button
 
 **Channel Explorer**
 
-- Opens with the last 24 hours loaded automatically — no manual range selection needed
-- High-performance D3 line chart with independent X and Y pan/zoom
-- Scroll to zoom X axis; Shift+scroll to zoom Y axis; drag to pan; double-click to reset
-- Overview timeline (brush) stays in sync with the main chart in both directions
-- Synchronized cursor — hairline, per-series dots, and floating tooltip panel
-- Preset date ranges: 1h / 6h / 24h / 7d / 30d / All
-- Custom date/time range with datetime-local inputs
-- **Raw data toggle** — hide the primary series to view analysis overlays in isolation
+- Opens on the last 30 days of recorded data, counted back from the field's last value
+- Presets 1h / 6h / 24h / 7d / 30d / All count back from that same value; custom ranges are also available
+- Scroll to zoom X; Shift+scroll to zoom Y; drag to pan; double-click to reset
+- Overview timeline stays in sync with the main chart
+- Hover readout with the raw and analysis values
+- **Raw data toggle**; raw data is faded while an analysis is shown
+- **Reset** returns to the opening view and keeps annotations
 
 **Analysis overlays** (toggleable, with parameter sliders)
 - Moving average (centred, configurable window)
 - Gaussian smoothing (configurable sigma)
 - Savitzky–Golay filter (window + polynomial degree)
-- Normalize to [0, 1]
-- Derivative dv/dt (per second / minute / hour)
+- Normalize to [0, 1] (right-hand axis)
+- Derivative dv/dt per second / minute / hour (right-hand axis)
+- Peak Detector (markers)
 - Min/Max markers — live horizontal reference lines for the visible range
 
 **Annotations** — fully interactive, directly on the chart
@@ -47,10 +52,11 @@ A responsive single-page web application for exploring IoT sensor data from Thin
 - Four categories: Event / Anomaly / Maintenance / Note, each with a default colour
 - New markers inherit the colour and category last used, so placing several related markers in a row is fast
 - Pan (drag) and zoom (scroll) on the chart are unaffected — a true click places a marker, a click that ends a drag does not
-- Annotations persist in the session
+- Annotations are saved for each field as soon as they change
 
 **Session & export**
-- Save / load / reset full explorer state (channel, range, layers + parameters, annotations, zoom, raw data visibility) via `localStorage`
+- One saved session per channel and field (range, layers and parameters, annotations, raw data and Min/Max settings) in `localStorage`
+- Opening a field restores everything except the date range, which **Load** restores
 - JSON export: raw samples, active analysis layer outputs, annotations, visible-range statistics, and metadata
 
 ---
@@ -76,25 +82,11 @@ Then open `http://localhost:8000` in your browser.
 
 ---
 
-## Adding channels
+## Connecting channels
 
-Edit `src/config.js`. No other file needs to change.
+Open the app and enter a Channel ID (shown on the channel's page on ThingSpeak). Private channels also need the channel's **Read** API key. Do not enter a User API key or a Write key.
 
-```js
-export const CHANNELS = [
-  { id: 12397,  apiKey: '',       label: 'Temperature', field: 1, unit: '°C' },
-  { id: 12397,  apiKey: '',       label: 'Humidity',    field: 2, unit: '%'  },
-  { id: 99999,  apiKey: 'XXXX',   label: 'CO₂',         field: 1, unit: 'ppm'},
-];
-```
-
-| Key | Description |
-|---|---|
-| `id` | ThingSpeak channel id (visible in the channel URL) |
-| `apiKey` | Read-only API key — leave `''` for public channels |
-| `label` | Display name shown on cards and in the Explorer |
-| `field` | ThingSpeak field number, 1–8 |
-| `unit` | Unit suffix shown in labels, tooltips, and export |
+Saved keys are readable by anyone using the same browser profile.
 
 ---
 
@@ -147,17 +139,18 @@ style.css                    All styles (base tokens + component classes)
 README.md                    This file
 CHANGELOG.md                 Version history, grouped by Added / Changed / Fixed
 src/
-├── config.js                Channel list and polling constants
-├── router.js                Hash-based router (#dashboard / #channel/:id/:field)
+├── config.js                Polling constants
+├── router.js                Hash-based router (#connect / #dashboard / #channel/:id/:field)
 │
 ├── utils/
 │   ├── events.js            Pub/sub event bus + EVENTS constant catalogue
 │   ├── format.js            Date, duration, number, unit, and trend formatters
-│   └── dom.js               Element helpers, debounce, throttleRaf, listen
+│   └── dom.js               Element helpers, throttleRaf, listen
 │
 ├── data/
 │   ├── cache.js             LRU cache (in-memory + sessionStorage, 5 min TTL)
 │   ├── thingspeak.js        ThingSpeak REST API adapter with pagination
+│   ├── connections.js       Connected channels, keys and ticked fields
 │   └── session.js           Save/load/export session state
 │
 ├── analysis/
@@ -167,6 +160,7 @@ src/
 │   ├── savitzkyGolay.js
 │   ├── normalize.js
 │   ├── derivative.js
+│   ├── peakDetector.js
 │   └── index.js             Imports all modules to trigger self-registration
 │
 ├── chart/
@@ -177,11 +171,12 @@ src/
 │   └── MinMaxMarkers.js     Visible-range min/max reference lines
 │
 └── ui/
+    ├── ConnectScreen.js     Add channels and tick fields
     ├── DateRangePicker.js   Preset strip + custom datetime inputs
     ├── AnalysisPanel.js     Layer toggles and parameter sliders
     ├── AnnotationEditor.js  Add/edit modal
     ├── StatsPanel.js        Status bar — visible range statistics
-    ├── Dashboard.js         Channel card grid
+    ├── Dashboard.js         Field cards grouped by channel
     └── Explorer.js          Page coordinator — wires all components together
 ```
 
@@ -228,9 +223,9 @@ Not supported: IE11, pre-Chromium Edge.
 | Max results per request | 8,000 entries |
 | Free account rate limit | ~1 request / 15 s per channel |
 | Public channel | No API key required |
-| Private channel | Read-only API key required in `config.js` |
+| Private channel | Read API key, entered on the Connect screen |
 
-`loadRange()` paginates automatically for ranges that exceed 8,000 points.
+`loadRange()` pages backwards through ranges longer than 8,000 entries, up to 30 requests (240,000 entries). A notice appears if older readings had to be left out.
 
 ---
 

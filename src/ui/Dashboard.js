@@ -1,8 +1,8 @@
 /**
- * Dashboard.js — Channel card grid (landing page)
+ * Dashboard.js — Field cards grouped by channel (landing page)
  *
- * Reads CHANNELS from config.js, fetches sparkline + last-entry data
- * for each, and renders a responsive card grid.
+ * Shows the fields ticked on the Connect screen. Each channel is fetched with one
+ * request and its cards are listed under its name.
  *
  * Each card shows:
  *   - Status badge (ONLINE / DELAYED / OFFLINE)
@@ -20,8 +20,10 @@
  *   dash.destroy();
  */
 
-import { CHANNELS, REFRESH_INTERVAL_MS, SPARKLINE_POINTS } from '../config.js';
-import { getSparklineData }   from '../data/thingspeak.js';
+import { REFRESH_INTERVAL_MS, SPARKLINE_POINTS } from '../config.js';
+import { getChannelSamples,
+         getLastEntry }       from '../data/thingspeak.js';
+import { connections }        from '../data/connections.js';
 import { events, EVENTS }     from '../utils/events.js';
 import { el, div, listen }    from '../utils/dom.js';
 import {
@@ -33,6 +35,7 @@ import {
 // ── Sparkline visual constants ────────────────────────────────────────────────
 
 const SPARK_H     = 56;
+const FETCH_ENTRIES = 200;   // per channel; fields may be filled at different times
 const SPARK_COLOR = '#4f8ef7';
 
 const STATUS_LABELS = {
@@ -48,7 +51,9 @@ export class Dashboard {
    */
   constructor(containerEl) {
     this._container  = containerEl;
-    this._cards      = [];     // [{ channel, cardEl, sparkEl, ... }]
+    this._cards      = [];     // [{ ch, cardEl, sparkWrap, ... }]
+    this._groups     = _groupByChannel();   // [{ id, apiKey, name, fields, cards }]
+    this._abort      = new AbortController();
     this._timer      = null;
     this._cleanups   = [];
     this._destroyed  = false;
@@ -63,6 +68,7 @@ export class Dashboard {
 
   destroy() {
     this._destroyed = true;
+    this._abort.abort();
     clearInterval(this._timer);
     this._cleanups.forEach((fn) => fn());
     this._cleanups = [];
@@ -82,27 +88,37 @@ export class Dashboard {
     // Page header
     const header = div('dash-header');
     header.appendChild(el('h2', { cls: 'dash-title', text: 'Channels' }));
-    header.appendChild(
-      el('p', { cls: 'dash-subtitle', text: `${CHANNELS.length} channel${CHANNELS.length !== 1 ? 's' : ''} configured` })
-    );
+    const count = this._groups.reduce((n, g) => n + g.fields.length, 0);
+    header.appendChild(el('p', { cls: 'dash-subtitle',
+      text: `${_plural(this._groups.length, 'channel')} · ${_plural(count, 'field')}` }));
+    const manage = el('button', { cls: 'tbtn', text: 'Channels', attrs: { type: 'button' },
+      style: { marginTop: '10px' } });
+    this._cleanups.push(listen(manage, 'click', () => { location.hash = '#connect'; }));
+    header.appendChild(manage);
     scrollWrap.appendChild(header);
 
-    if (CHANNELS.length === 0) {
+    if (this._groups.length === 0) {
       scrollWrap.appendChild(
-        el('p', { cls: 'dash-empty', text: 'No channels configured. Add entries to src/config.js.' })
+        el('p', { cls: 'dash-empty', text: 'No fields to show. Choose some on the Channels screen.' })
       );
       return;
     }
 
-    // Card grid
-    const grid = div('dash-grid');
-    scrollWrap.appendChild(grid);
-    this._grid = grid;
+    // One heading and card grid per channel
+    this._groups.forEach((group) => {
+      const section = el('section', { cls: 'dash-group' });
+      section.appendChild(el('h3', { cls: 'dash-title dash-group-name', text: group.name,
+        style: { padding: '8px 24px 10px' } }));
+      const grid = div('dash-grid');
+      section.appendChild(grid);
+      scrollWrap.appendChild(section);
 
-    CHANNELS.forEach((ch, idx) => {
-      const card = this._buildCard(ch, idx);
-      grid.appendChild(card.cardEl);
-      this._cards.push(card);
+      group.cards = group.fields.map((ch) => {
+        const card = this._buildCard(ch, this._cards.length);
+        grid.appendChild(card.cardEl);
+        this._cards.push(card);
+        return card;
+      });
     });
   }
 
@@ -180,24 +196,36 @@ export class Dashboard {
 
   async _loadAll() {
     await Promise.allSettled(
-      this._cards.map((card) => this._loadCard(card))
+      this._groups.map((group) => this._loadGroup(group))
     );
   }
 
-  async _loadCard(card) {
+  /** Fetch one channel once and fill all its cards. */
+  async _loadGroup(group) {
     if (this._destroyed) return;
-    const { ch } = card;
+    const { signal } = this._abort;
 
+    let byField;
     try {
-      const samples = await getSparklineData(
-        ch.id, ch.field, ch.apiKey, SPARKLINE_POINTS
-      );
-      if (this._destroyed) return;
-      this._updateCard(card, samples);
+      byField = await getChannelSamples(group.id, group.apiKey, FETCH_ENTRIES, { signal });
     } catch (err) {
-      if (this._destroyed) return;
-      this._setCardError(card, err);
+      if (!this._destroyed) group.cards.forEach((card) => this._setCardError(card, err));
+      return;
     }
+
+    await Promise.allSettled(group.cards.map(async (card) => {
+      let samples = byField[card.ch.field]?.slice(-SPARKLINE_POINTS) ?? [];
+      try {
+        // Blank in all recent entries: look further back for the last value
+        if (samples.length === 0) {
+          const last = await getLastEntry(group.id, card.ch.field, group.apiKey, { signal });
+          samples = last ? [last] : [];
+        }
+        if (!this._destroyed) this._updateCard(card, samples);
+      } catch (err) {
+        if (!this._destroyed) this._setCardError(card, err);
+      }
+    }));
   }
 
   // ── Card update ────────────────────────────────────────────────────────────
@@ -210,6 +238,7 @@ export class Dashboard {
     }
 
     const { ch } = card;
+    card.cardEl.title = '';
     const last   = samples[samples.length - 1];
     const unit   = ch.unit;
 
@@ -245,7 +274,7 @@ export class Dashboard {
     card.maxVal.textContent  = formatFixed(max,  dp) + (unit ? ' ' + unit : '');
 
     // Sparkline
-    this._drawSparkline(card.sparkWrap, samples, ch.unit);
+    this._drawSparkline(card.sparkWrap, samples, ch.color);
   }
 
   _setCardStatus(card, status) {
@@ -255,14 +284,15 @@ export class Dashboard {
     card.footer.className = `dash-card-footer is-${status}`;
   }
 
-  _setCardError(card, _err) {
+  _setCardError(card, err) {
     this._setCardStatus(card, 'offline');
+    card.cardEl.title = err.message;
     card.lastVal.textContent = 'Error';
   }
 
   // ── Sparkline ──────────────────────────────────────────────────────────────
 
-  _drawSparkline(container, samples, _unit) {
+  _drawSparkline(container, samples, color = SPARK_COLOR) {
     container.innerHTML = '';
     if (samples.length < 2) return;
 
@@ -295,7 +325,7 @@ export class Dashboard {
 
     svg.append('path')
       .attr('d', areaGen(samples))
-      .attr('fill',    SPARK_COLOR)
+      .attr('fill',    color)
       .attr('opacity', 0.08);
 
     // Line
@@ -306,7 +336,7 @@ export class Dashboard {
 
     svg.append('path')
       .attr('d',            lineGen(samples))
-      .attr('stroke',       SPARK_COLOR)
+      .attr('stroke',       color)
       .attr('stroke-width', 1.5)
       .attr('fill',         'none');
 
@@ -316,7 +346,7 @@ export class Dashboard {
       .attr('cx',           xs(last.t))
       .attr('cy',           ys(last.v))
       .attr('r',            3)
-      .attr('fill',         SPARK_COLOR)
+      .attr('fill',         color)
       .attr('stroke',       'var(--bg1)')
       .attr('stroke-width', 1.5);
   }
@@ -341,6 +371,28 @@ export class Dashboard {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+/** The fields to show, grouped by channel in the order they were added. */
+function _groupByChannel() {
+  const groups = new Map();
+  for (const f of connections.getFields()) {
+    if (!groups.has(f.id)) {
+      groups.set(f.id, {
+        id:     f.id,
+        apiKey: f.apiKey,
+        name:   f.channelName,
+        fields: [],
+        cards:  [],
+      });
+    }
+    groups.get(f.id).fields.push(f);
+  }
+  return [...groups.values()];
+}
+
+function _plural(n, word) {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
 
 function _statCell(label, value) {
   const wrap  = div('dash-stat-cell');

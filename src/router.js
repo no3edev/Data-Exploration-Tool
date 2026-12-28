@@ -2,9 +2,13 @@
  * router.js — Hash-based single-page router and application entry point
  *
  * Routes:
+ *   #connect                → Connect screen
  *   #dashboard              → Dashboard view
  *   #channel/:id/:field     → Explorer view for that channel + field
  *   (anything else)         → redirect to #dashboard
+ *
+ * The dashboard redirects to #connect while no field is ticked, and a
+ * channel route does so while that channel is not connected.
  *
  * Lifecycle:
  *   1. Import analysis/index.js → triggers all register() calls
@@ -21,6 +25,8 @@ import './analysis/index.js';
 
 import { Dashboard } from './ui/Dashboard.js';
 import { Explorer }  from './ui/Explorer.js';
+import { ConnectScreen } from './ui/ConnectScreen.js';
+import { connections }   from './data/connections.js';
 import { events, EVENTS } from './utils/events.js';
 
 // ── State ─────────────────────────────────────────────────────────────────────
@@ -40,18 +46,18 @@ document.addEventListener('DOMContentLoaded', () => {
     return;
   }
 
-  // Initial route
-  _resolve(location.hash);
-
-  // Navigate on hash change
-  window.addEventListener('hashchange', () => _resolve(location.hash));
-
   // Topbar refresh button is wired per-view (Dashboard does it itself).
   // Hide it when on the Explorer, show it on the Dashboard.
   events.on(EVENTS.VIEW_CHANGE, ({ view }) => {
     const refreshBtn = document.getElementById('refresh-all');
     if (refreshBtn) refreshBtn.style.display = view === 'dashboard' ? '' : 'none';
   });
+
+  // Initial route — after subscribing, so its VIEW_CHANGE is heard
+  _resolve(location.hash);
+
+  // Navigate on hash change
+  window.addEventListener('hashchange', () => _resolve(location.hash));
 });
 
 // ── Router ────────────────────────────────────────────────────────────────────
@@ -70,6 +76,10 @@ function _resolve(hash) {
   }
 
   switch (route.name) {
+    case 'connect':
+      _mountConnect();
+      break;
+
     case 'dashboard':
       _mountDashboard();
       break;
@@ -96,6 +106,10 @@ function _parseHash(hash) {
   const parts  = path.split('/');
   const name   = parts[0] || 'dashboard';
 
+  if (name === 'connect') {
+    return { name: 'connect', params: {} };
+  }
+
   if (name === 'dashboard') {
     return { name: 'dashboard', params: {} };
   }
@@ -115,7 +129,17 @@ function _parseHash(hash) {
 
 // ── View mounting ─────────────────────────────────────────────────────────────
 
+function _mountConnect() {
+  _updateTopbar({ view: 'connect', channelId: null });
+  _current = new ConnectScreen(_viewEl);
+  events.emit(EVENTS.VIEW_CHANGE, { view: 'connect', channelId: null });
+}
+
 function _mountDashboard() {
+  if (connections.getFields().length === 0) {
+    location.replace('#connect');   // replace: Back must not bounce here again
+    return;
+  }
   _updateTopbar({ view: 'dashboard', title: null });
   _current = new Dashboard(_viewEl);
   events.emit(EVENTS.VIEW_CHANGE, { view: 'dashboard', channelId: null });
@@ -124,6 +148,10 @@ function _mountDashboard() {
 function _mountExplorer({ channelId, fieldNo }) {
   if (!channelId) {
     location.hash = '#dashboard';
+    return;
+  }
+  if (!connections.get(channelId)) {
+    location.replace('#connect');
     return;
   }
   _updateTopbar({ view: 'explorer', channelId, fieldNo });
@@ -148,6 +176,8 @@ function _updateTopbar({ view, channelId, fieldNo }) {
   // Update the document title
   if (view === 'dashboard') {
     document.title = 'ThingSpeak Explorer';
+  } else if (view === 'connect') {
+    document.title = 'Connect — ThingSpeak Explorer';
   } else {
     document.title = `Channel ${channelId} · Field ${fieldNo} — ThingSpeak Explorer`;
   }

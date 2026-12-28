@@ -55,23 +55,11 @@ export const events = {
  */
 export const EVENTS = Object.freeze({
 
-  // ── Data loading ────────────────────────────────────────────────
+  // ── Date range ──────────────────────────────────────────────────
 
   /** Fired when the user selects a new date/time range.
    *  detail: { start: Date, end: Date, preset: string|null } */
   RANGE_CHANGE: 'rangechange',
-
-  /** Fired when raw samples have finished loading for a channel.
-   *  detail: { channelId: number, fieldNo: number, samples: Sample[] } */
-  DATA_READY: 'dataready',
-
-  /** Fired when a data fetch begins (for loading indicators).
-   *  detail: { channelId: number } */
-  DATA_LOADING: 'dataloading',
-
-  /** Fired when a data fetch fails.
-   *  detail: { channelId: number, error: Error } */
-  DATA_ERROR: 'dataerror',
 
   // ── Analysis layers ─────────────────────────────────────────────
 
@@ -97,10 +85,6 @@ export const EVENTS = Object.freeze({
    *  detail: { t: Date, values: { raw: number, [layerId]: number } } */
   CURSOR_MOVE: 'cursormove',
 
-  /** Fired when the cursor leaves the chart area.
-   *  detail: null */
-  CURSOR_LEAVE: 'cursorleave',
-
   // ── Analysis ─────────────────────────────────────────────────────
 
   /** Fired when the user toggles the primary (raw) data series visibility.
@@ -123,24 +107,10 @@ export const EVENTS = Object.freeze({
    *  detail: { annotation: Annotation } */
   ANNOTATION_EDIT_REQUEST: 'annotationeditrequest',
 
-  // ── Session ──────────────────────────────────────────────────────
-
-  /** Fired after a session is loaded from storage.
-   *  detail: { state: SessionState } */
-  SESSION_LOAD: 'sessionload',
-
-  /** Fired after a session is saved.
-   *  detail: null */
-  SESSION_SAVE: 'sessionsave',
-
   // ── UI navigation ────────────────────────────────────────────────
 
   /** Fired when the router changes views.
-   *  detail: { view: 'dashboard'|'explorer', channelId: number|null } */
+   *  detail: { view: 'connect'|'dashboard'|'explorer', channelId: number|null } */
   VIEW_CHANGE: 'viewchange',
-
-  /** Fired when the left panel opens or closes (mobile).
-   *  detail: { open: boolean } */
-  PANEL_TOGGLE: 'paneltoggle',
 
 });

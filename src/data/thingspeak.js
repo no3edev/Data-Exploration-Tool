@@ -5,10 +5,15 @@
  * All other modules receive normalised Sample arrays:  { t: Date, v: number }
  *
  * Public surface:
- *   getChannelInfo(channelId, apiKey)                → ChannelInfo
- *   getLastEntry(channelId, fieldNo, apiKey)         → Sample | null
- *   getFeed(channelId, fieldNo, opts)                → Sample[]
+ *   getChannelInfo(channelId, apiKey, opts)          → ChannelInfo
+ *   getLastEntry(channelId, fieldNo, apiKey, opts)   → Sample | null
  *   loadRange(channelId, fieldNo, start, end, opts)  → Sample[]
+ *   getChannelSamples(channelId, apiKey, entries, opts) → { fieldNo: Sample[] }
+ *
+ * Every function accepts opts.signal (AbortSignal). A cancelled call
+ * rejects with an error whose name is 'AbortError'.
+ *
+ * Error messages never contain the request URL or the API key.
  *
  * Cache integration:
  *   getFeed and loadRange check dataCache before fetching and
@@ -17,13 +22,20 @@
  */
 
 import { dataCache, makeCacheKey } from './cache.js';
-import { events, EVENTS }         from '../utils/events.js';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const BASE_URL    = 'https://api.thingspeak.com';
 const MAX_RESULTS = 8000;   // ThingSpeak hard limit per request
+const MAX_PAGES   = 30;     // Upper bound on requests per load (240,000 entries)
+const PROBE_SIZE  = 100;    // Entries read when looking for recent values
 const TIMEOUT_MS  = 15_000; // Abort fetch after 15 s
+
+// Explicit lower bound for open-ended searches, so ThingSpeak's default
+// "last 24 hours" window never applies.
+const EARLIEST    = new Date(Date.UTC(2010, 0, 1));
+
+const REFUSED_MSG = 'ThingSpeak refused the request. Check the Channel ID and Read API key.';
 
 // ── Types (JSDoc only) ────────────────────────────────────────────────────────
 
@@ -43,6 +55,8 @@ const TIMEOUT_MS  = 15_000; // Abort fetch after 15 s
  * @property {string}   lastEntryAt
  * @property {Object}   fields       - { field1: 'Label', field2: 'Label', ... }
  * @property {number}   entryCount
+ * @property {Object}   latest       - { field1: Sample|null, ... } from the newest
+ *                                     100 entries; null if the field is blank in all of them
  */
 
 /**
@@ -57,66 +71,69 @@ const TIMEOUT_MS  = 15_000; // Abort fetch after 15 s
  * @property {string}   [apiKey]
  * @property {boolean}  [useCache]
  * @property {function} [onProgress]  - Called with (loaded, total) during pagination
+ * @property {AbortSignal} [signal]
  */
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
-/**
- * Fetch with a timeout. Throws on network error or timeout.
- * @param {string} url
- * @param {number} [timeoutMs]
- * @returns {Promise<Response>}
- */
-async function fetchWithTimeout(url, timeoutMs = TIMEOUT_MS) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    return res;
-  } finally {
-    clearTimeout(timer);
-  }
+/** The error thrown when the caller cancels a request. */
+function abortError() {
+  const err = new Error('Request cancelled');
+  err.name = 'AbortError';
+  return err;
 }
 
 /**
- * Perform a GET request and return parsed JSON.
- * Throws a descriptive Error on HTTP errors or non-JSON responses.
- * @param {string} url
+ * GET a URL and return parsed JSON. The timeout covers the whole
+ * response, including the body.
+ * @param {string}      url
+ * @param {AbortSignal} [signal]  Caller's cancellation signal
  * @returns {Promise<*>}
  */
-async function getJSON(url) {
-  let res;
+async function getJSON(url, signal) {
+  if (signal?.aborted) throw abortError();
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, TIMEOUT_MS);
+  const cancel = () => controller.abort();
+  signal?.addEventListener('abort', cancel, { once: true });
+
   try {
-    res = await fetchWithTimeout(url);
-  } catch (err) {
-    if (err.name === 'AbortError') {
-      throw new Error(`Request timed out after ${TIMEOUT_MS / 1000}s: ${url}`);
+    const res = await fetch(url, { signal: controller.signal });
+
+    if ([400, 401, 403, 404].includes(res.status)) throw new Error(REFUSED_MSG);
+    if (res.status === 429) throw new Error('ThingSpeak rate limit reached. Try again shortly.');
+    if (!res.ok) throw new Error(`ThingSpeak API error ${res.status}`);
+
+    let data;
+    try {
+      data = await res.json();
+    } catch (err) {
+      if (err.name === 'AbortError') throw err;
+      throw new Error('Invalid response from ThingSpeak');
     }
-    throw new Error(`Network error: ${err.message}`);
-  }
 
-  if (!res.ok) {
-    throw new Error(`ThingSpeak API error ${res.status} for: ${url}`);
-  }
+    // ThingSpeak signals some refusals in the body: -1, or a 4xx status field
+    if (data === -1 || String(data?.status ?? '').startsWith('4')) {
+      throw new Error(REFUSED_MSG);
+    }
+    return data;
 
-  let data;
-  try {
-    data = await res.json();
-  } catch (_) {
-    throw new Error(`Invalid JSON response from: ${url}`);
+  } catch (err) {
+    if (signal?.aborted) throw abortError();
+    if (timedOut) throw new Error(`ThingSpeak did not respond within ${TIMEOUT_MS / 1000}s`);
+    if (err.name === 'TypeError') throw new Error('Network error: could not reach ThingSpeak');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
   }
-
-  // ThingSpeak returns { "status": "400 Bad Request", ... } for some errors
-  if (data && typeof data.status === 'string' && data.status.startsWith('4')) {
-    throw new Error(`ThingSpeak error: ${data.status}`);
-  }
-
-  return data;
 }
 
 /**
  * Convert a Date or ISO string to the format ThingSpeak expects:
- * "YYYY-MM-DD%20HH:MM:SS" (URL-encoded space).
+ * "YYYY-MM-DD HH:MM:SS" (UTC). feedsUrl() does the URL encoding.
  * @param {Date|string} d
  * @returns {string}
  */
@@ -126,7 +143,7 @@ function toThingSpeakDate(d) {
   return (
     date.getUTCFullYear()        + '-' +
     pad(date.getUTCMonth() + 1)  + '-' +
-    pad(date.getUTCDate())       + '%20' +
+    pad(date.getUTCDate())       + ' ' +
     pad(date.getUTCHours())      + ':' +
     pad(date.getUTCMinutes())    + ':' +
     pad(date.getUTCSeconds())
@@ -154,15 +171,17 @@ function normaliseFeeds(feeds, fieldNo) {
 /**
  * Build a ThingSpeak feeds URL.
  * @param {number|string} channelId
- * @param {number|string} fieldNo
+ * @param {number|string|null} fieldNo   null → all fields (feeds.json)
  * @param {object}        params    - Query string key/value pairs
  * @returns {string}
  */
 function feedsUrl(channelId, fieldNo, params) {
-  const base    = `${BASE_URL}/channels/${channelId}/fields/${fieldNo}.json`;
+  const id      = encodeURIComponent(channelId);
+  const path    = fieldNo === null ? 'feeds' : `fields/${encodeURIComponent(fieldNo)}`;
+  const base    = `${BASE_URL}/channels/${id}/${path}.json`;
   const qstring = Object.entries(params)
     .filter(([, v]) => v !== null && v !== undefined && v !== '')
-    .map(([k, v]) => `${k}=${v}`)
+    .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
     .join('&');
   return qstring ? `${base}?${qstring}` : base;
 }
@@ -170,122 +189,108 @@ function feedsUrl(channelId, fieldNo, params) {
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /**
- * Fetch channel metadata (name, field labels, entry count, etc.).
- * Not cached here — callers decide whether to store the result.
+ * Fetch channel metadata and the latest value of each field.
+ * Uses the feeds endpoint, which accepts a Read API key (the channel
+ * settings endpoint needs the account's User API key).
  *
  * @param {number|string} channelId
  * @param {string}        [apiKey]
+ * @param {{signal?: AbortSignal}} [opts]
  * @returns {Promise<ChannelInfo>}
  */
-export async function getChannelInfo(channelId, apiKey = '') {
-  const params = apiKey ? `?api_key=${apiKey}` : '';
-  const url    = `${BASE_URL}/channels/${channelId}.json${params}`;
-  const raw    = await getJSON(url);
+export async function getChannelInfo(channelId, apiKey = '', { signal } = {}) {
+  const url = feedsUrl(channelId, null, { api_key: apiKey, results: PROBE_SIZE });
+  const raw = await getJSON(url, signal);
+  const ch  = raw?.channel;
+  if (!ch) throw new Error(REFUSED_MSG);
 
-  // Extract field labels — ThingSpeak uses field1..field8
+  const feeds  = Array.isArray(raw.feeds) ? raw.feeds : [];
   const fields = {};
+  const latest = {};
   for (let i = 1; i <= 8; i++) {
-    const label = raw[`field${i}`];
-    if (label) fields[`field${i}`] = label;
+    const key = `field${i}`;
+    if (!ch[key]) continue;
+    fields[key] = ch[key];
+    latest[key] = normaliseFeeds(feeds, i).pop() ?? null;
   }
 
   return {
-    id:          raw.id,
-    name:        raw.name        || `Channel ${channelId}`,
-    description: raw.description || '',
-    createdAt:   raw.created_at,
-    updatedAt:   raw.updated_at,
-    lastEntryAt: raw.last_entry_id ? raw.updated_at : null,
+    id:          ch.id,
+    name:        ch.name        || `Channel ${channelId}`,
+    description: ch.description || '',
+    createdAt:   ch.created_at,
+    updatedAt:   ch.updated_at,
+    lastEntryAt: feeds.length ? feeds[feeds.length - 1].created_at : null,
     fields,
-    entryCount:  raw.last_entry_id || 0,
+    entryCount:  ch.last_entry_id || 0,
+    latest,
   };
 }
 
 /**
- * Fetch the single most recent entry for a field.
- * Used by Dashboard cards for the "last value" display.
+ * Find the most recent entry in which this field has a value.
+ * Reads a small page first, then searches further back in full pages
+ * if the newest entries are blank for this field.
  *
  * @param {number|string} channelId
  * @param {number|string} fieldNo
  * @param {string}        [apiKey]
- * @returns {Promise<Sample|null>}
+ * @param {{signal?: AbortSignal}} [opts]
+ * @returns {Promise<Sample|null>}  null if no value was found
  */
-export async function getLastEntry(channelId, fieldNo, apiKey = '') {
-  const url = feedsUrl(channelId, fieldNo, {
-    api_key: apiKey || undefined,
-    results: 1,
-  });
+export async function getLastEntry(channelId, fieldNo, apiKey = '', { signal } = {}) {
+  let params = { api_key: apiKey, results: PROBE_SIZE };
+  let previousOldest = Infinity;
 
-  const raw     = await getJSON(url);
-  const samples = normaliseFeeds(raw.feeds, fieldNo);
-  return samples.length > 0 ? samples[samples.length - 1] : null;
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const raw     = await getJSON(feedsUrl(channelId, fieldNo, params), signal);
+    const feeds   = Array.isArray(raw?.feeds) ? raw.feeds : [];
+    const samples = normaliseFeeds(feeds, fieldNo);
+
+    if (samples.length > 0) return samples[samples.length - 1];
+    if (feeds.length < params.results) return null;   // no older entries
+
+    let oldest = new Date(feeds[0].created_at).getTime();
+    // A full page within one second cannot be paged through; step past it
+    if (params.end && oldest >= previousOldest) oldest = previousOldest - 1000;
+    previousOldest = oldest;
+
+    params = {
+      api_key: apiKey,
+      start:   toThingSpeakDate(EARLIEST),
+      end:     toThingSpeakDate(new Date(oldest)),
+      results: MAX_RESULTS,
+    };
+  }
+  return null;
 }
 
 /**
- * Fetch up to `results` most recent entries for a field.
- * Results are cached; pass useCache: false to force a fresh fetch.
+ * Load all samples within a date/time range.
  *
- * @param {number|string} channelId
- * @param {number|string} fieldNo
- * @param {FeedOptions}   [opts]
- * @returns {Promise<Sample[]>}
- */
-export async function getFeed(channelId, fieldNo, opts = {}) {
-  const {
-    apiKey   = '',
-    results  = MAX_RESULTS,
-    useCache = true,
-  } = opts;
-
-  const cacheKey = makeCacheKey(channelId, fieldNo, 'latest', String(results));
-
-  if (useCache) {
-    const hit = dataCache.get(cacheKey);
-    if (hit) return hit;
-  }
-
-  events.emit(EVENTS.DATA_LOADING, { channelId });
-
-  try {
-    const url = feedsUrl(channelId, fieldNo, {
-      api_key: apiKey || undefined,
-      results: Math.min(results, MAX_RESULTS),
-    });
-
-    const raw     = await getJSON(url);
-    const samples = normaliseFeeds(raw.feeds, fieldNo);
-
-    dataCache.set(cacheKey, samples);
-    return samples;
-  } catch (err) {
-    events.emit(EVENTS.DATA_ERROR, { channelId, error: err });
-    throw err;
-  }
-}
-
-/**
- * Load all samples within a date/time range, paginating automatically
- * when the range would exceed ThingSpeak's 8000-point limit.
+ * ThingSpeak returns the NEWEST 8000 entries of a range, so pages are
+ * requested from `end` backwards: each page's oldest timestamp becomes
+ * the next page's end. The overlap is removed by entry_id.
  *
- * Strategy: fetch the first 8000 points starting at `start`. If the
- * response is exactly 8000 entries, the range may have more — advance
- * the window start to the last received timestamp and fetch again.
- * Merge and deduplicate until the response is smaller than the page size
- * or we reach `end`.
+ * At most MAX_PAGES requests are made. If older data remains, the
+ * returned array has `truncated === true` and is not cached.
  *
  * @param {number|string} channelId
  * @param {number|string} fieldNo
  * @param {Date}          start
  * @param {Date}          end
  * @param {RangeOptions}  [opts]
- * @returns {Promise<Sample[]>}
+ * @returns {Promise<Sample[] & {truncated: boolean}>}
  */
 export async function loadRange(channelId, fieldNo, start, end, opts = {}) {
   const {
     apiKey      = '',
     useCache    = true,
     onProgress  = null,
+    signal,
   } = opts;
+
+  if (signal?.aborted) throw abortError();
 
   const cacheKey = makeCacheKey(channelId, fieldNo, start, end);
 
@@ -294,85 +299,80 @@ export async function loadRange(channelId, fieldNo, start, end, opts = {}) {
     if (hit) return hit;
   }
 
-  events.emit(EVENTS.DATA_LOADING, { channelId });
 
-  const allSamples = [];
-  let   windowStart = new Date(start);
-  let   page        = 0;
+  const startMs = new Date(start).getTime();
+  const entries = new Map();   // entry_id → raw feed entry
+  let   pageEnd = new Date(end).getTime();
+  let   truncated = false;
 
   try {
-    while (true) {
+    for (let page = 0; ; page++) {
+      if (page === MAX_PAGES) {
+        truncated = true;
+        break;
+      }
+
       const url = feedsUrl(channelId, fieldNo, {
-        api_key:  apiKey   || undefined,
-        start:    toThingSpeakDate(windowStart),
-        end:      toThingSpeakDate(end),
+        api_key:  apiKey,
+        start:    toThingSpeakDate(new Date(startMs)),
+        end:      toThingSpeakDate(new Date(pageEnd)),
         results:  MAX_RESULTS,
       });
 
-      const raw     = await getJSON(url);
-      const samples = normaliseFeeds(raw.feeds, fieldNo);
+      const raw   = await getJSON(url, signal);
+      const feeds = Array.isArray(raw?.feeds) ? raw.feeds : [];
+      const before = entries.size;
+      for (const f of feeds) entries.set(f.entry_id ?? f.created_at, f);
 
-      if (samples.length === 0) break;
+      if (onProgress) onProgress(entries.size, null);
 
-      // On subsequent pages skip the first entry — it duplicates the
-      // last timestamp of the previous page used as the window start.
-      const newSamples = page === 0 ? samples : samples.slice(1);
-      allSamples.push(...newSamples);
+      // Count raw entries: blank values must not end pagination early
+      if (feeds.length < MAX_RESULTS) break;
 
-      page++;
-      if (onProgress) onProgress(allSamples.length, null);
+      const oldest = new Date(feeds[0].created_at).getTime();
+      if (oldest <= startMs) break;
 
-      // If fewer than MAX_RESULTS came back, we have everything
-      if (samples.length < MAX_RESULTS) break;
-
-      // Advance the window to just after the last received timestamp
-      const lastT = samples[samples.length - 1].t;
-      if (lastT >= end) break;
-
-      // Guard: if the window didn't advance (all same timestamp), stop
-      if (lastT <= windowStart) break;
-      windowStart = new Date(lastT.getTime() + 1000); // +1 s
+      if (entries.size === before) {
+        // A full page within one second: step past it and report the gap
+        truncated = true;
+        pageEnd = oldest - 1000;
+        if (pageEnd < startMs) break;
+      } else {
+        pageEnd = oldest;
+      }
     }
 
-    // Final deduplication by timestamp (safety net for edge cases)
-    const seen    = new Set();
-    const unique  = allSamples.filter((d) => {
-      const key = d.t.getTime();
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+    const ordered = [...entries.values()].sort(
+      (a, b) => (new Date(a.created_at) - new Date(b.created_at)) || (a.entry_id - b.entry_id)
+    );
+    const samples = normaliseFeeds(ordered, fieldNo);
+    samples.truncated = truncated;
 
-    // Sort ascending — ThingSpeak always returns ascending but merges may not
-    unique.sort((a, b) => a.t - b.t);
+    if (!truncated) dataCache.set(cacheKey, samples);
 
-    dataCache.set(cacheKey, unique);
-
-    events.emit(EVENTS.DATA_READY, { channelId, fieldNo, samples: unique });
-    return unique;
+    return samples;
 
   } catch (err) {
-    events.emit(EVENTS.DATA_ERROR, { channelId, error: err });
     throw err;
   }
 }
 
 /**
- * Fetch a small window of recent samples for a sparkline.
- * Always returns at most `points` entries, newest first then reversed.
- * Not cached — sparklines refresh on their own polling cycle.
+ * Fetch the most recent entries of a channel with all fields, in one request.
+ * A field that is blank in all of those entries gets an empty array.
+ * Not cached.
  *
  * @param {number|string} channelId
- * @param {number|string} fieldNo
  * @param {string}        [apiKey]
- * @param {number}        [points=50]
- * @returns {Promise<Sample[]>}
+ * @param {number}        [entries=200]
+ * @param {{signal?: AbortSignal}} [opts]
+ * @returns {Promise<Object<number, Sample[]>>}  keyed by field number 1–8
  */
-export async function getSparklineData(channelId, fieldNo, apiKey = '', points = 50) {
-  const url = feedsUrl(channelId, fieldNo, {
-    api_key: apiKey || undefined,
-    results: points,
-  });
-  const raw = await getJSON(url);
-  return normaliseFeeds(raw.feeds, fieldNo);
+export async function getChannelSamples(channelId, apiKey = '', entries = 200, { signal } = {}) {
+  const url   = feedsUrl(channelId, null, { api_key: apiKey, results: entries });
+  const raw   = await getJSON(url, signal);
+  const feeds = Array.isArray(raw?.feeds) ? raw.feeds : [];
+  const byField = {};
+  for (let i = 1; i <= 8; i++) byField[i] = normaliseFeeds(feeds, i);
+  return byField;
 }

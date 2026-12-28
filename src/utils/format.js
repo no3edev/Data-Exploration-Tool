@@ -117,28 +117,6 @@ export function fromDatetimeLocal(str) {
 // ── Duration ──────────────────────────────────────────────────────────────────
 
 /**
- * Human-readable duration from milliseconds.
- * e.g. 90061000 → "1d 1h 1m"
- *      3723000  → "1h 2m"
- *      45000    → "45s"
- * @param {number} ms
- * @returns {string}
- */
-export function formatDuration(ms) {
-  if (!isFinite(ms) || ms < 0) return '—';
-  const totalSec = Math.floor(ms / 1000);
-  const d = Math.floor(totalSec / 86400);
-  const h = Math.floor((totalSec % 86400) / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-
-  if (d > 0) return `${d}d ${h}h ${m}m`;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m ${s}s`;
-  return `${s}s`;
-}
-
-/**
  * Compact duration for the status bar (no seconds unless < 1 min).
  * e.g. "7d 3h" / "45m" / "32s"
  * @param {number} ms
@@ -194,18 +172,6 @@ export function formatFixed(v, decimals = 2) {
 export function formatCount(n) {
   if (!isFinite(n)) return '—';
   return Math.round(n).toLocaleString('en-GB');
-}
-
-/**
- * Percentage, 0–100.
- * e.g. 0.734 → "73.4 %"
- * @param {number} ratio  0..1
- * @param {number} [decimals=1]
- * @returns {string}
- */
-export function formatPercent(ratio, decimals = 1) {
-  if (!isFinite(ratio)) return '—';
-  return (ratio * 100).toFixed(decimals) + ' %';
 }
 
 // ── Units ─────────────────────────────────────────────────────────────────────

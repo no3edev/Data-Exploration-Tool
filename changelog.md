@@ -6,6 +6,33 @@ All notable changes to ThingSpeak Sensor Explorer are documented here.
 
 ## [Unreleased]
 
+### Added — Connect screen and multiple channels
+- Channels are added with a Channel ID and optional Read API key; fields are ticked individually
+- Dashboard groups cards by channel and makes one request per channel
+- Optional "Remember on this device"
+- New: `data/connections.js`, `ui/ConnectScreen.js`
+
+### Changed
+- The built-in channel list in `config.js` is gone; channels are added in the app
+- A field opens on the last 30 days of recorded data, and presets count back from its last value
+- One saved session per channel and field; annotations save as they change
+- Raw data is drawn under analysis lines and faded; Normalize and Derivative use a right-hand axis; peaks are markers
+- Long series are reduced to the minimum and maximum per pixel before drawing
+- The unit appears in the Y axis title instead of on every tick
+
+### Fixed
+- Ranges over 8,000 entries silently lost older data
+- Empty chart for channels with no recent data; Reset leaving a blank chart and a stale thumbnail
+- Hover tooltip never appearing; status bar Mean showing the cursor value
+- API keys appearing in error messages
+- Savitzky–Golay using a lower degree than selected
+- Shift+scroll zooming both axes
+- Tapping outside the side panel not closing it on narrow screens
+- Refresh button showing on pages other than the dashboard
+
+### Removed
+- Unused helpers, events and the empty `analysis/rangeStats.js`
+
 ### Added — Peak Detector analysis module
 - New analysis module using **topographic prominence** — a robust, scale-independent detection method, not a naive local-maximum test. A small bump on the shoulder of a larger peak is correctly rejected regardless of its absolute height; a genuine spike is detected regardless of the channel's units or magnitude
 - Each detected peak reports: start/peak/end **index**, start/peak/end **timestamp**, **peak value**, **baseline**, **height**, **prominence**, **width** (samples), **duration**, and **area** (trapezoidal integral over elapsed seconds, baseline-relative)

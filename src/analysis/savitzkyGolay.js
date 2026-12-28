@@ -136,7 +136,8 @@ function savitzkyGolay(samples, { window: w, degree }) {
   let size = Math.max(Math.round(w), degree + 2);
   if (size % 2 === 0) size += 1;
   const halfW   = Math.floor(size / 2);
-  const deg     = Math.min(Math.max(2, Math.round(degree)), halfW - 1);
+  // size >= degree + 2 (above), so the chosen degree always fits the window
+  const deg     = Math.max(2, Math.round(degree));
   const weights = getCached(halfW, deg);
   const n       = samples.length;
 

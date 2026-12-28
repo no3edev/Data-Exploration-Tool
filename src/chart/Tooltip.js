@@ -11,8 +11,9 @@
  * Emits CURSOR_MOVE and CURSOR_LEAVE on the event bus so other
  * components (e.g. StatsPanel) can react to hover position.
  *
- * Mouse wheel and mousedown events on the overlay rect are forwarded
- * to the chart SVG so D3 zoom continues to work underneath.
+ * Pointer events are read from the chart's container element, which
+ * outlives the SVG the chart rebuilds on resize. Nothing is laid over
+ * the chart, so zoom, pan and annotation clicks reach it directly.
  *
  * Usage:
  *   const tooltip = new Tooltip(chart, overlayContainerEl);
@@ -30,6 +31,7 @@ const DOT_RADIUS     = 4;
 const DOT_STROKE     = 2;
 const PANEL_OFFSET_X = 14;   // px right of cursor
 const PANEL_OFFSET_Y = -12;  // px above cursor
+const MARKER_REACH   = 8;    // px: how close the cursor must be to a marker
 
 export class Tooltip {
   /**
@@ -52,6 +54,9 @@ export class Tooltip {
     this._bisect  = d3.bisector((d) => d.t).left;
 
     this._visible = false;
+    this._pointer = null;   // { clientX, clientY } while hovering
+    this._frame   = null;
+    this._gCursor = null;
 
     this._build();
   }
@@ -82,50 +87,19 @@ export class Tooltip {
    * Tear down all DOM elements and event listeners.
    */
   destroy() {
-    if (this._overlayRect) this._overlayRect.remove();
-    if (this._gCursor)     this._gCursor.remove();
-    if (this._panel)       this._panel.remove();
+    cancelAnimationFrame(this._frame);
+    this._unsubscribe();
+    for (const [type, handler] of this._listeners) {
+      this._wrapEl.removeEventListener(type, handler);
+    }
+    this._gCursor?.remove();
+    this._panel.remove();
   }
 
   // ── Build ──────────────────────────────────────────────────────────────────
 
   _build() {
-    const svg    = this._chart.getSVG();
-    const margin = this._chart.getMargin();
-    const { iW, iH } = this._chart.getInnerDims();
-
-    // Group inside the SVG for cursor elements (hairline + dots)
-    svg.select('g.tooltip-cursor').remove();
-    this._gCursor = svg.append('g')
-      .attr('class', 'tooltip-cursor')
-      .attr('transform', `translate(${margin.left},${margin.top})`)
-      .style('pointer-events', 'none')
-      .style('display', 'none');
-
-    // Hairline
-    this._hairline = this._gCursor.append('line')
-      .attr('class', 'tooltip-hairline')
-      .attr('y1', 0)
-      .attr('y2', iH)
-      .attr('stroke', HAIRLINE_COLOR)
-      .attr('stroke-width', 1)
-      .attr('stroke-dasharray', '3 3');
-
-    // Dots group — populated dynamically in _onMove()
-    this._gDots = this._gCursor.append('g').attr('class', 'tooltip-dots');
-
-    // Transparent overlay rect — on top to capture mouse events
-    svg.select('rect.tooltip-overlay').remove();
-    this._overlayRect = svg.append('rect')
-      .attr('class', 'tooltip-overlay')
-      .attr('transform', `translate(${margin.left},${margin.top})`)
-      .attr('width',  iW)
-      .attr('height', iH)
-      .attr('fill',   'transparent')
-      .style('cursor', 'crosshair');
-
     // HTML panel — floats over the chart via absolute positioning
-    if (this._panel) this._panel.remove();
     this._panel = document.createElement('div');
     this._panel.className = 'tooltip-panel';
     this._panel.style.cssText = [
@@ -146,97 +120,121 @@ export class Tooltip {
     this._wrapEl.style.position = 'relative';
     this._wrapEl.appendChild(this._panel);
 
-    this._attachEvents(iW, iH, margin);
+    this._attachEvents();
+  }
+
+  /** The cursor group, recreated whenever the chart has rebuilt its SVG. */
+  _ensureCursor() {
+    const svg    = this._chart.getSVG();
+    const margin = this._chart.getMargin();
+
+    if (!this._gCursor || this._gCursor.node().parentNode !== svg.node()) {
+      this._gCursor = svg.append('g')
+        .attr('class', 'tooltip-cursor')
+        .style('pointer-events', 'none')
+        .style('display', this._visible ? null : 'none');
+
+      this._hairline = this._gCursor.append('line')
+        .attr('class', 'tooltip-hairline')
+        .attr('y1', 0)
+        .attr('stroke', HAIRLINE_COLOR)
+        .attr('stroke-width', 1)
+        .attr('stroke-dasharray', '3 3');
+
+      // Dots group — populated dynamically in _update()
+      this._gDots = this._gCursor.append('g').attr('class', 'tooltip-dots');
+    }
+
+    this._gCursor.attr('transform', `translate(${margin.left},${margin.top})`);
+    this._hairline.attr('y2', this._chart.getInnerDims().iH);
   }
 
   // ── Event wiring ───────────────────────────────────────────────────────────
 
-  _attachEvents(iW, iH, margin) {
-    this._overlayRect
-      .on('mousemove',  (e) => this._onMove(e, iW, iH, margin))
-      .on('mouseleave', ()  => this._onLeave())
-      .on('mouseenter', ()  => this._show());
+  _attachEvents() {
+    const move = (e) => {
+      // A held button means panning or dragging: stay out of the way
+      if (e.buttons) { this._onLeave(); return; }
+      this._pointer = { clientX: e.clientX, clientY: e.clientY };
+      this._update();
+    };
+    const leave = () => this._onLeave();
 
-    // Forward wheel events through so D3 zoom still works
-    this._overlayRect.on('wheel.tooltip', (e) => {
-      const chartSvg = this._chart.getSVG().node();
-      chartSvg.dispatchEvent(new WheelEvent('wheel', {
-        bubbles:    true,
-        cancelable: true,
-        deltaX:     e.deltaX,
-        deltaY:     e.deltaY,
-        deltaMode:  e.deltaMode,
-        clientX:    e.clientX,
-        clientY:    e.clientY,
-        shiftKey:   e.shiftKey,
-        ctrlKey:    e.ctrlKey,
-      }));
-    }, { passive: true });
+    this._listeners = [
+      ['pointermove',  move],
+      ['pointerup',    move],
+      ['pointerdown',  leave],
+      ['pointerleave', leave],
+    ];
+    for (const [type, handler] of this._listeners) {
+      this._wrapEl.addEventListener(type, handler);
+    }
 
-    // Forward mousedown so drag-to-pan still works
-    this._overlayRect.on('mousedown.tooltip', (e) => {
-      const chartSvg = this._chart.getSVG().node();
-      chartSvg.dispatchEvent(new MouseEvent('mousedown', {
-        bubbles:  true,
-        clientX:  e.clientX,
-        clientY:  e.clientY,
-        button:   e.button,
-        buttons:  e.buttons,
-        shiftKey: e.shiftKey,
-      }));
+    // Zooming moves the data under a still cursor: redraw after the chart has
+    this._unsubscribe = events.on(EVENTS.ZOOM_CHANGE, () => {
+      if (!this._visible) return;
+      cancelAnimationFrame(this._frame);
+      this._frame = requestAnimationFrame(() => this._update());
     });
   }
 
   // ── Mouse handlers ─────────────────────────────────────────────────────────
 
-  _onMove(e, iW, iH, margin) {
+  _update() {
     const samples = this._chart._samples;
     const xs      = this._chart.getXScale();
     const ys      = this._chart.getYScale();
-    if (!samples?.length || !xs || !ys) return;
+    const svgNode = this._chart.getSVG()?.node();
+    if (!this._pointer || !samples?.length || !xs || !ys || !svgNode) {
+      this._onLeave();
+      return;
+    }
 
-    const [mx, my] = d3.pointer(e, this._overlayRect.node());
+    const margin     = this._chart.getMargin();
+    const { iW, iH } = this._chart.getInnerDims();
+    const box        = svgNode.getBoundingClientRect();
+    const mx         = this._pointer.clientX - box.left - margin.left;
+    const my         = this._pointer.clientY - box.top  - margin.top;
     if (mx < 0 || mx > iW || my < 0 || my > iH) {
       this._onLeave();
       return;
     }
 
-    // Bisect to nearest sample
-    const tCursor  = xs.invert(mx);
-    const idx      = this._bisect(samples, tCursor, 1);
-    const s0       = samples[idx - 1];
-    const s1       = samples[idx];
-    const nearest  = !s1 || (tCursor - s0.t < s1.t - tCursor) ? s0 : s1;
-    if (!nearest) return;
+    const tCursor = xs.invert(mx);
+    const nearest = this._nearest(samples, tCursor);
+    const cx      = xs(nearest.t);
 
-    const cx = xs(nearest.t);
-    const cy = ys(nearest.v);
-
-    // Hairline position
+    this._ensureCursor();
     this._hairline.attr('x1', cx).attr('x2', cx);
 
     // Rebuild dots
     this._gDots.selectAll('*').remove();
-    this._addDot(cx, cy, '#4f8ef7');
+    if (this._chart._dataVisible) this._addDot(cx, ys(nearest.v), '#4f8ef7', iW);
 
     // Layer dots + values for panel
     const layerValues = {};
     for (const [id, layer] of Object.entries(this._layers)) {
       if (!layer.enabled || !layer.samples?.length) continue;
-      const lIdx     = this._bisect(layer.samples, tCursor, 1);
-      const l0       = layer.samples[lIdx - 1];
-      const l1       = layer.samples[lIdx];
-      if (!l0) continue;
-      const lNearest = !l1 || (tCursor - l0.t < l1.t - tCursor) ? l0 : l1;
-      const lx       = xs(lNearest.t);
-      const ly       = ys(lNearest.v);
-      if (isFinite(lx) && isFinite(ly)) {
-        this._addDot(lx, ly, layer.color);
-        layerValues[id] = { v: lNearest.v, label: layer.label, color: layer.color };
-      }
+      const point = this._nearest(layer.samples, tCursor);
+      const lx    = xs(point.t);
+      // Markers are isolated events: report one only when the cursor is on it
+      if (this._chart._layers.get(id)?.markers && Math.abs(lx - mx) > MARKER_REACH) continue;
+
+      // A layer with its own scale is not in the raw data's unit
+      const lScale = this._chart.getLayerYScale(id);
+      const ly     = lScale(point.v);
+      if (!isFinite(lx) || !isFinite(ly)) continue;
+
+      this._addDot(lx, ly, layer.color, iW);
+      layerValues[id] = {
+        v:     point.v,
+        unit:  lScale === ys ? this._opts.unit : '',
+        label: layer.label,
+        color: layer.color,
+      };
     }
 
-    this._updatePanel(e, nearest, layerValues);
+    this._updatePanel(this._pointer, nearest, layerValues);
     this._show();
 
     events.emit(EVENTS.CURSOR_MOVE, {
@@ -250,15 +248,26 @@ export class Tooltip {
     });
   }
 
+  /** The sample closest in time to t. `samples` must be non-empty. */
+  _nearest(samples, t) {
+    const i      = this._bisect(samples, t);
+    const before = samples[i - 1];
+    const after  = samples[i];
+    if (!before) return after;
+    if (!after)  return before;
+    return t - before.t < after.t - t ? before : after;
+  }
+
   _onLeave() {
+    this._pointer = null;
+    if (!this._visible) return;
     this._hide();
-    events.emit(EVENTS.CURSOR_LEAVE, null);
   }
 
   // ── Dot helper ─────────────────────────────────────────────────────────────
 
-  _addDot(cx, cy, color) {
-    if (!isFinite(cx) || !isFinite(cy)) return;
+  _addDot(cx, cy, color, iW) {
+    if (!isFinite(cx) || !isFinite(cy) || cx < 0 || cx > iW) return;
     this._gDots.append('circle')
       .attr('cx',           cx)
       .attr('cy',           cy)
@@ -278,7 +287,7 @@ export class Tooltip {
       `<div class="tt-row">
         <span class="tt-swatch" style="background:${lv.color}"></span>
         <span class="tt-label">${_esc(lv.label)}</span>
-        <span class="tt-value">${formatWithUnit(lv.v, unit)}</span>
+        <span class="tt-value">${formatWithUnit(lv.v, lv.unit)}</span>
       </div>`
     ).join('');
 
@@ -312,7 +321,6 @@ export class Tooltip {
   // ── Visibility ─────────────────────────────────────────────────────────────
 
   _show() {
-    if (this._visible) return;
     this._visible = true;
     this._gCursor.style('display', null);
     this._panel.style.display = 'block';
@@ -321,7 +329,7 @@ export class Tooltip {
   _hide() {
     if (!this._visible) return;
     this._visible = false;
-    this._gCursor.style('display', 'none');
+    this._gCursor?.style('display', 'none');
     this._panel.style.display = 'none';
   }
 }

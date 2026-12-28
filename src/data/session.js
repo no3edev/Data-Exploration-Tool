@@ -1,8 +1,10 @@
 /**
  * session.js — Save, load, and export explorer session state
  *
- * Persists to localStorage under a versioned key so future schema
- * changes can detect and migrate (or discard) stale sessions.
+ * Persists to localStorage, one session per channel and field. The state
+ * carries a version so future schema changes can migrate or discard it.
+ * A session from the earlier single-slot format is moved to its field's
+ * own slot the first time that field is loaded.
  *
  * Session state shape:
  * {
@@ -22,16 +24,18 @@
  *     { id, t, label, category, color, comment }
  *   ],
  *   zoomTransform: { k: number, x: number, y: number } | null,
- *   displayMode:   string,
+ *   displayMode:    string,
+ *   rawDataVisible: boolean,
+ *   minMax:         boolean,
  * }
  */
 
-import { events, EVENTS } from '../utils/events.js';
-
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const STORAGE_KEY     = 'ts-explorer-session';
+const LEGACY_KEY      = 'ts-explorer-session';   // single slot, before per-field
 const CURRENT_VERSION = 1;
+
+const sessionKey = (channelId, fieldNo) => `${LEGACY_KEY}:${channelId}:${fieldNo}`;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -117,7 +121,9 @@ function serialiseState(state) {
           y: state.zoomTransform.y,
         }
       : null,
-    displayMode: state.displayMode ?? 'realtime',
+    displayMode:    state.displayMode ?? 'realtime',
+    rawDataVisible: state.rawDataVisible !== false,
+    minMax:         Boolean(state.minMax),
   };
 }
 
@@ -163,15 +169,16 @@ function deserialiseState(raw) {
       comment:  ann.comment  ?? '',
     })),
     zoomTransform: raw.zoomTransform ?? null,
-    displayMode:   raw.displayMode   ?? 'realtime',
+    displayMode:    raw.displayMode   ?? 'realtime',
+    rawDataVisible: raw.rawDataVisible !== false,
+    minMax:         Boolean(raw.minMax),
   };
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /**
- * Save the current explorer state to localStorage.
- * Emits EVENTS.SESSION_SAVE on success.
+ * Save the explorer state for its channel and field.
  *
  * @param {object} state   Current explorer state (see shape above)
  * @returns {boolean}      true if saved successfully
@@ -179,59 +186,47 @@ function deserialiseState(raw) {
 export function saveSession(state) {
   const serialised = serialiseState(state);
   const json       = JSON.stringify(serialised, null, 0); // compact for storage
-  const ok         = storageSave(STORAGE_KEY, json);
-
-  if (ok) {
-    events.emit(EVENTS.SESSION_SAVE, null);
-  }
+  const ok         = storageSave(sessionKey(serialised.channelId, serialised.fieldNo), json);
 
   return ok;
 }
 
 /**
- * Load the previously saved session from localStorage.
- * Emits EVENTS.SESSION_LOAD with the restored state on success.
+ * Load the saved session of one field.
  * Returns null if no session exists or it cannot be deserialised.
  *
+ * @param {number} channelId
+ * @param {number} fieldNo
  * @returns {object|null}
  */
-export function loadSession() {
-  const raw = storageLoad(STORAGE_KEY);
-  if (!raw) return null;
-
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (_) {
-    console.warn('[session] Could not parse stored session — discarding.');
-    storageDelete(STORAGE_KEY);
-    return null;
-  }
-
-  const state = deserialiseState(parsed);
-  if (!state) {
-    storageDelete(STORAGE_KEY);
-    return null;
-  }
-
-  events.emit(EVENTS.SESSION_LOAD, { state });
+export function loadSession(channelId, fieldNo) {
+  const key   = sessionKey(channelId, fieldNo);
+  const state = readState(key) ?? moveLegacy(key, channelId, fieldNo);
   return state;
 }
 
-/**
- * Delete the stored session from localStorage.
- * Useful for a "Reset" button that clears all saved state.
- */
-export function clearSession() {
-  storageDelete(STORAGE_KEY);
+/** Read and check the state under a key; unreadable entries are deleted. */
+function readState(key) {
+  const raw = storageLoad(key);
+  if (!raw) return null;
+
+  let state = null;
+  try {
+    state = deserialiseState(JSON.parse(raw));
+  } catch (_) {
+    console.warn('[session] Could not parse stored session — discarding.');
+  }
+  if (!state) storageDelete(key);
+  return state;
 }
 
-/**
- * Check whether a saved session exists without loading it.
- * @returns {boolean}
- */
-export function hasSession() {
-  return storageLoad(STORAGE_KEY) !== null;
+/** Move an old single-slot session to this field's key, if it is this field's. */
+function moveLegacy(key, channelId, fieldNo) {
+  const state = readState(LEGACY_KEY);
+  if (!state || state.channelId !== channelId || state.fieldNo !== fieldNo) return null;
+  // Delete the old copy only once the new one is safely written
+  if (storageSave(key, JSON.stringify(serialiseState(state)))) storageDelete(LEGACY_KEY);
+  return state;
 }
 
 // ── JSON Export ───────────────────────────────────────────────────────────────
@@ -386,11 +381,13 @@ export function defaultState(overrides = {}) {
     version:        CURRENT_VERSION,
     channelId:      null,
     fieldNo:        1,
-    dateRange:      { preset: '24h', start: null, end: null },
+    dateRange:      { preset: '30d', start: null, end: null },
     analysisLayers: [],
     annotations:    [],
     zoomTransform:  null,
     displayMode:    'realtime',
+    rawDataVisible: true,
+    minMax:         false,
     ...overrides,
   };
 }

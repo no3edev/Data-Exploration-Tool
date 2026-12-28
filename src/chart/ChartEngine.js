@@ -5,7 +5,11 @@
  *   - Own and manage the SVG element inside a container div
  *   - Maintain base scales (xBase, yBase) and current rescaled scales (xs, ys)
  *   - Handle independent X and Y zoom/pan via D3 zoom behaviours
- *   - Draw the primary raw data series (path + area fill)
+ *   - Draw the primary raw data series (path + area fill) beneath the
+ *     overlays, faded while any overlay is shown
+ *   - Draw overlays as lines or markers, on the left axis or their own
+ *     right-hand scale
+ *   - Thin long series to min/max per pixel column before drawing
  *   - Manage named overlay <g> layers for analysis series
  *   - Draw grid lines and labelled axes
  *   - Clip all data content to the inner plot area
@@ -31,6 +35,9 @@ const MARGIN = { top: 32, right: 28, bottom: 52, left: 64 };
 // Colour of the primary data series
 const PRIMARY_COLOR  = '#4f8ef7';
 const PRIMARY_AREA_OPACITY = 0.08;
+const PRIMARY_FADED_OPACITY = 0.5;   // raw series while any overlay is shown
+
+const MARKER_SIZE = 70;              // d3.symbol area, px²
 
 // ── ChartEngine ───────────────────────────────────────────────────────────────
 
@@ -59,7 +66,8 @@ export class ChartEngine {
     // Whether the primary series is visible (can be hidden to show only overlays)
     this._dataVisible = true;
 
-    // Named overlay layers: Map<id, { samples, color, dash, label }>
+    // Named overlay layers:
+    // Map<id, { samples, color, dash, label, axis, markers }>
     this._layers    = new Map();
 
     // Current D3 zoom transforms (X and Y tracked independently)
@@ -111,8 +119,12 @@ export class ChartEngine {
    * @param {Array<{t:Date,v:number}>} samples
    * @param {object}   [style]
    * @param {string}   [style.color]
-   * @param {string}   [style.dash]    SVG stroke-dasharray
+   * @param {string}   [style.dash]     SVG stroke-dasharray
    * @param {string}   [style.label]
+   * @param {'left'|'right'} [style.axis]  'right' gives the layer its own
+   *   scale. When given, the vertical range is refitted immediately;
+   *   when omitted the layer is drawn on the current left scale.
+   * @param {boolean}  [style.markers]  Draw a marker per sample, not a line
    */
   setLayer(id, samples, style = {}) {
     this._layers.set(id, {
@@ -120,7 +132,10 @@ export class ChartEngine {
       color:   style.color ?? '#f5a623',
       dash:    style.dash  ?? '',
       label:   style.label ?? id,
+      axis:    style.axis,
+      markers: Boolean(style.markers),
     });
+    if (style.axis) this._refit();
     this._renderRaf();
   }
 
@@ -129,9 +144,11 @@ export class ChartEngine {
    * @param {string} id
    */
   removeLayer(id) {
+    const layer = this._layers.get(id);
     this._layers.delete(id);
     // Remove its <g> from the SVG immediately
     this._gLayers.select(`#layer-${CSS.escape(id)}`).remove();
+    if (layer?.axis) this._refit();
     this._renderRaf();
   }
 
@@ -247,6 +264,19 @@ export class ChartEngine {
   getYScale() { return this._ys ?? null; }
 
   /**
+   * Return the Y scale a layer is drawn against: its own scale for a
+   * right-axis layer, otherwise the main (left) scale.
+   * @param {string} id
+   * @returns {d3.ScaleLinear|null}
+   */
+  getLayerYScale(id) {
+    const layer = this._layers.get(id);
+    if (layer?.axis !== 'right') return this._ys ?? null;
+    const [lo, hi] = _paddedExtent([layer.samples]);
+    return this._ztY.rescaleY(this._yBase.copy().domain([lo, hi]));
+  }
+
+  /**
    * Return the inner plot dimensions.
    * @returns {{ iW: number, iH: number }}
    */
@@ -324,6 +354,9 @@ export class ChartEngine {
     this._gGrid    = root.append('g').attr('class', 'g-grid');
     this._gArea    = root.append('g').attr('class', 'g-area')
                         .attr('clip-path', 'url(#chart-clip)');
+    // Raw line sits below the overlays so they stay readable
+    this._gRaw     = root.append('g').attr('class', 'g-raw')
+                        .attr('clip-path', 'url(#chart-clip)');
     this._gLayers  = root.append('g').attr('class', 'g-layers')
                         .attr('clip-path', 'url(#chart-clip)');
     this._gAxes    = root.append('g').attr('class', 'g-axes');
@@ -373,16 +406,26 @@ export class ChartEngine {
     const xExtent = d3.extent(this._samples, (d) => d.t);
     this._xBase.domain(xExtent);
 
-    // Y domain: extent across raw + all visible overlay layers, with 10% padding
-    const allValues = [...this._samples.map((d) => d.v)];
+    // Left Y domain: raw data plus every overlay that shares the left axis
+    const series = [this._samples];
     for (const layer of this._layers.values()) {
-      for (const d of layer.samples) allValues.push(d.v);
+      if (layer.axis !== 'right') series.push(layer.samples);
     }
-    const [yMin, yMax] = d3.extent(allValues);
-    const pad = Math.abs(yMax - yMin) * 0.1 || 0.5;
-    this._yBase.domain([yMin - pad, yMax + pad]);
+    this._yBase.domain(_paddedExtent(series));
 
     this._applyTransforms();
+  }
+
+  /**
+   * Refit after the overlays change, keeping the current zoom. Tells
+   * listeners (annotations, markers) when the left scale has moved.
+   */
+  _refit() {
+    if (!this._samples.length || !this._ys) return;
+    const [lo, hi] = this._ys.domain();
+    this._fitScales();
+    const [newLo, newHi] = this._ys.domain();
+    if (newLo !== lo || newHi !== hi) this._emitZoom();
   }
 
   // ── Zoom ───────────────────────────────────────────────────────────────────
@@ -399,33 +442,24 @@ export class ChartEngine {
         this._emitZoom();
       });
 
-    // Y zoom — bound to wheel with Shift held, or drag on the y-axis label
-    this._zoomY = d3.zoom()
-      .scaleExtent([0.2, 50])
-      .on('zoom', (e) => {
-        this._ztY = e.transform;
-        this._applyTransforms();
-        this._renderRaf();
-        this._emitZoom();
-      });
-
-    // Attach X zoom to the overlay rect (default interaction)
+    // Attach X zoom to the overlay rect (default interaction). Shift+wheel is
+    // left to the Y handler below; the rest matches D3's default filter.
+    this._zoomX.filter((e) => e.type === 'wheel' ? !e.shiftKey : !e.ctrlKey && !e.button);
     this._zoomRect.call(this._zoomX);
 
     // Shift+wheel → Y zoom
     this._zoomRect.on('wheel.y', (e) => {
       if (!e.shiftKey) return;
       e.preventDefault();
-      e.stopPropagation();
-      const delta = e.deltaY > 0 ? 0.8 : 1.25;
-      // Zoom around the cursor y position
-      const { iH }   = this._dims();
+      // Some browsers report Shift+wheel as horizontal scrolling
+      const amount = e.deltaY || e.deltaX;
+      if (!amount) return;
+      const { k, y } = this._ztY;
+      const newK     = Math.min(50, Math.max(0.2, k * (amount > 0 ? 0.8 : 1.25)));
+      // Keep the value under the cursor where it is
       const mouseY   = d3.pointer(e)[1];
-      const newZt    = this._ztY.scale(this._ztY.k * delta);
-      // Translate so zoom is centred on cursor
-      const yRatio   = mouseY / iH;
-      const newTy    = mouseY - yRatio * iH * newZt.k;
-      this._ztY      = d3.zoomIdentity.translate(0, newTy).scale(newZt.k);
+      const newY     = mouseY - (mouseY - y) * (newK / k);
+      this._ztY      = d3.zoomIdentity.translate(0, newY).scale(newK);
       this._applyTransforms();
       this._renderRaf();
       this._emitZoom();
@@ -509,8 +543,9 @@ export class ChartEngine {
 
     this._drawGrid(iW, iH);
     this._drawAxes(iW, iH);
-    this._drawArea(iH);
-    this._drawLayers();
+    this._drawArea(iW, iH);
+    this._drawLayers(iW);
+    this._drawRightAxis(iW, iH);
   }
 
   // ── Grid ───────────────────────────────────────────────────────────────────
@@ -576,7 +611,6 @@ export class ChartEngine {
       .text(this._opts.xLabel);
 
     // Y ticks
-    const unit   = this._opts.unit ? ` ${this._opts.unit}` : '';
     const yTicks = this._ys.ticks(6);
 
     yTicks.forEach((v) => {
@@ -586,42 +620,42 @@ export class ChartEngine {
       this._gAxes.append('text').attr('class', 'alabel')
         .attr('x', -10).attr('y', y + 4)
         .attr('text-anchor', 'end')
-        .text(formatFixed(v, _decimalPlaces(yTicks)) + unit);
+        .text(formatFixed(v, _decimalPlaces(yTicks)));
     });
 
     // Y axis label
     this._gAxes.append('text').attr('class', 'alabel axis-label')
-      .attr('transform', `rotate(-90) translate(${-iH / 2}, -50)`)
+      .attr('transform', `rotate(-90) translate(${-iH / 2}, -54)`)
       .attr('text-anchor', 'middle')
       .attr('fill', '#9aa3b8')
-      .text(this._opts.yLabel);
+      .text(_axisTitle(this._opts.yLabel, this._opts.unit));
   }
 
   // ── Primary data series ────────────────────────────────────────────────────
 
-  _drawArea(iH) {
+  _drawArea(iW, iH) {
     this._gArea.selectAll('*').remove();
-    this._gCurves.selectAll('path.primary-line').remove();
+    this._gRaw.selectAll('*').remove();
+    const opacity = this._layers.size > 0 ? PRIMARY_FADED_OPACITY : 1;
+    this._gArea.attr('opacity', opacity);
+    this._gRaw.attr('opacity', opacity);
     if (!this._dataVisible || this._samples.length < 2) return;
 
     const xs = this._xs;
     const ys = this._ys;
+    const { points, curve } = this._pointsToDraw(this._samples, iW);
 
-    const defined = (d) => {
-      const px = xs(d.t);
-      const py = ys(d.v);
-      return isFinite(px) && isFinite(py);
-    };
+    const defined = (d) => isFinite(xs(d.t)) && isFinite(ys(d.v));
 
     // Area fill
     const areaGen = d3.area()
       .x((d) => xs(d.t))
-      .y0(ys(this._ys.domain()[0]))
+      .y0(ys(ys.domain()[0]))
       .y1((d) => ys(d.v))
       .defined(defined)
-      .curve(d3.curveCatmullRom.alpha(0.5));
+      .curve(curve);
 
-    const areaD = areaGen(this._samples);
+    const areaD = areaGen(points);
     if (areaD) {
       this._gArea.append('path')
         .attr('class', 'curve-area')
@@ -635,11 +669,11 @@ export class ChartEngine {
       .x((d) => xs(d.t))
       .y((d) => ys(d.v))
       .defined(defined)
-      .curve(d3.curveCatmullRom.alpha(0.5));
+      .curve(curve);
 
-    const lineD = lineGen(this._samples);
+    const lineD = lineGen(points);
     if (lineD) {
-      this._gCurves.append('path')
+      this._gRaw.append('path')
         .attr('class', 'curve-path primary-line')
         .attr('d', lineD)
         .attr('stroke', PRIMARY_COLOR)
@@ -649,23 +683,55 @@ export class ChartEngine {
     }
   }
 
+  /**
+   * The points of a series worth drawing: those in view (plus one each
+   * side). If there are more than two per pixel, keep only the lowest and
+   * highest of each pixel column, so spikes remain visible.
+   * @returns {{ points: Array, curve: function }}
+   */
+  _pointsToDraw(samples, iW) {
+    const [t0, t1] = this._xs.domain();
+    const bisect = d3.bisector((d) => d.t);
+    const from   = Math.max(0, bisect.left(samples, t0) - 1);
+    const to     = Math.min(samples.length, bisect.right(samples, t1) + 1);
+
+    if (to - from <= iW * 2) {
+      return { points: samples.slice(from, to), curve: d3.curveCatmullRom.alpha(0.5) };
+    }
+
+    const points = [samples[from]];
+    let column = null, lo = null, hi = null;
+    const flush = () => {
+      if (lo === null) return;
+      const pair = lo.t <= hi.t ? [lo, hi] : [hi, lo];
+      points.push(pair[0]);
+      if (pair[1] !== pair[0]) points.push(pair[1]);
+    };
+    for (let i = from; i < to; i++) {
+      const d = samples[i];
+      const c = Math.floor(this._xs(d.t));
+      if (c !== column) {
+        flush();
+        column = c;
+        lo = hi = d;
+      } else if (d.v < lo.v) {
+        lo = d;
+      } else if (d.v > hi.v) {
+        hi = d;
+      }
+    }
+    flush();
+    points.push(samples[to - 1]);
+    // Straight segments: a smoothed curve would overshoot the extremes
+    return { points, curve: d3.curveLinear };
+  }
+
   // ── Overlay layers ─────────────────────────────────────────────────────────
 
-  _drawLayers() {
+  _drawLayers(iW) {
     const xs = this._xs;
-    const ys = this._ys;
-
-    const defined = (d) => isFinite(xs(d.t)) && isFinite(ys(d.v));
-
-    const lineGen = d3.line()
-      .x((d) => xs(d.t))
-      .y((d) => ys(d.v))
-      .defined(defined)
-      .curve(d3.curveCatmullRom.alpha(0.5));
 
     for (const [id, layer] of this._layers) {
-      if (!layer.samples || layer.samples.length < 2) continue;
-
       const gId  = `layer-${id}`;
       let   gSel = this._gLayers.select(`#${gId}`);
       if (gSel.empty()) {
@@ -674,7 +740,30 @@ export class ChartEngine {
         gSel.selectAll('*').remove();
       }
 
-      const lineD = lineGen(layer.samples);
+      const ys      = this.getLayerYScale(id);
+      const defined = (d) => isFinite(xs(d.t)) && isFinite(ys(d.v));
+
+      if (layer.markers) {
+        const [t0, t1] = xs.domain();
+        const triangle = d3.symbol(d3.symbolTriangle, MARKER_SIZE)();
+        gSel.selectAll('path')
+          .data(layer.samples.filter((d) => d.t >= t0 && d.t <= t1 && defined(d)))
+          .join('path')
+          .attr('class', 'layer-marker')
+          .attr('d', triangle)
+          // Point down at the sample from just above it
+          .attr('transform', (d) => `translate(${xs(d.t)},${ys(d.v) - 10}) rotate(180)`)
+          .attr('fill', layer.color);
+        continue;
+      }
+
+      if (layer.samples.length < 2) continue;
+      const { points, curve } = this._pointsToDraw(layer.samples, iW);
+      const lineD = d3.line()
+        .x((d) => xs(d.t))
+        .y((d) => ys(d.v))
+        .defined(defined)
+        .curve(curve)(points);
       if (!lineD) continue;
 
       gSel.append('path')
@@ -687,13 +776,44 @@ export class ChartEngine {
         .attr('opacity', 0.85)
         .attr('stroke-linecap', 'round');
     }
+  }
 
-    // Remove stale layer groups
-    this._gLayers.selectAll('g').each(function () {
-      const gEl = d3.select(this);
-      const id  = gEl.attr('id')?.replace('layer-', '');
-      // Can't use `this._layers` in a D3 callback — capture reference
-    });
+  // ── Right-hand axis ────────────────────────────────────────────────────────
+
+  /**
+   * Axis for the most recently added right-axis layer, drawn just inside
+   * the plot edge so the chart margins do not change.
+   */
+  _drawRightAxis(iW, iH) {
+    const entry = [...this._layers]
+      .filter(([, l]) => l.axis === 'right' && l.samples.length)
+      .pop();
+    if (!entry) return;
+
+    const [id, layer] = entry;
+    const ys    = this.getLayerYScale(id);
+    const ticks = ys.ticks(6);
+    const g     = this._gAxes.append('g').attr('class', 'right-axis');
+
+    g.append('line').attr('x1', iW).attr('x2', iW).attr('y1', 0).attr('y2', iH)
+      .attr('stroke', layer.color);
+
+    for (const v of ticks) {
+      const y = ys(v);
+      g.append('line').attr('x1', iW - 5).attr('x2', iW).attr('y1', y).attr('y2', y)
+        .attr('stroke', layer.color);
+      g.append('text').attr('class', 'alabel')
+        .attr('x', iW - 8).attr('y', y + 4)
+        .attr('text-anchor', 'end')
+        .style('fill', layer.color)
+        .text(formatFixed(v, _decimalPlaces(ticks)));
+    }
+
+    g.append('text').attr('class', 'alabel axis-label')
+      .attr('x', iW).attr('y', -10)
+      .attr('text-anchor', 'end')
+      .style('fill', layer.color)
+      .text(`${layer.label} (right axis)`);
   }
 
   // ── Dimensions ─────────────────────────────────────────────────────────────
@@ -708,6 +828,29 @@ export class ChartEngine {
 }
 
 // ── Module helpers ────────────────────────────────────────────────────────────
+
+/** The unit is shown once, in the title, not on every tick. */
+function _axisTitle(label, unit) {
+  return !unit || label.includes(unit) ? label : `${label} (${unit})`;
+}
+
+/**
+ * [min, max] of the values in several series, padded by 10%.
+ * @param {Array<Array<{v:number}>>} series
+ * @returns {[number, number]}
+ */
+function _paddedExtent(series) {
+  let lo = Infinity, hi = -Infinity;
+  for (const samples of series) {
+    for (const d of samples) {
+      if (d.v < lo) lo = d.v;
+      if (d.v > hi) hi = d.v;
+    }
+  }
+  if (lo > hi) return [0, 1];
+  const pad = (hi - lo) * 0.1 || 0.5;
+  return [lo - pad, hi + pad];
+}
 
 /**
  * Determine sensible decimal places for y-axis tick labels

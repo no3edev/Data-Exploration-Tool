@@ -435,3 +435,34 @@ body{display:flex;flex-direction:column}
   .tbtn{font-size:11px;padding:4px 8px}
   .dash-last-val{font-size:20px}
 }
+
+/* ── Connect screen ── */
+.connect-scroll{flex:1;min-height:0;overflow-y:auto}
+.connect-inner{max-width:560px;margin:0 auto;padding:24px 16px 40px;display:flex;flex-direction:column;gap:12px}
+.connect-inner [hidden]{display:none}
+.connect-list{display:flex;flex-direction:column;gap:12px}
+.connect-list:empty{display:none}
+.connect-card{background:var(--bg1);border:1px solid var(--border);border-radius:8px;padding:14px 16px}
+.connect-form{display:flex;flex-direction:column;gap:6px}
+.connect-label{font-size:12px;color:var(--text1);margin-top:4px}
+.connect-input{font:inherit;font-size:13px;color:var(--text0);background:var(--bg2);border:1px solid var(--border2);border-radius:5px;padding:7px 9px;min-width:0}
+.connect-primary{background:var(--accent2);border-color:var(--accent)}
+.connect-primary:hover{background:var(--accent)}
+.connect-primary:disabled{opacity:.45;cursor:default}
+.connect-form .connect-primary{margin-top:8px}
+.connect-error{font-size:12px;color:var(--err)}
+.connect-error:empty{display:none}
+.connect-card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:6px}
+.connect-name{font-size:14px;font-weight:600;overflow-wrap:anywhere}
+.connect-field{display:grid;grid-template-columns:minmax(0,1fr) 72px 150px;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--border)}
+.connect-field-name{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;overflow-wrap:anywhere}
+.connect-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.connect-unit{font-size:12px;padding:4px 6px}
+.connect-latest{font-size:12px;color:var(--text1);text-align:right}
+.connect-footer{display:flex;flex-direction:column;gap:10px}
+.connect-remember{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text1)}
+@media(max-width:480px){
+  .connect-field{grid-template-columns:minmax(0,1fr) 72px}
+  .connect-latest{grid-column:1/-1;text-align:left;padding-left:24px}
+  .connect-input{font-size:16px}
+}

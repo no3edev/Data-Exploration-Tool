@@ -51,6 +51,7 @@ register('derivative', {
   description: 'Rate of change (dv/dt). Scale controls the time unit of the denominator.',
   color:       '#f472b6',
   dash:        '3 3',
+  axis:        'right',   // different scale from the raw data
   params: [
     {
       key:          'scale',

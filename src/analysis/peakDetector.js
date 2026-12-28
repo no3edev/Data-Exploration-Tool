@@ -464,6 +464,7 @@ register('peaks', {
              + 'and reports start/end, height, prominence, width, duration, and area for each one.',
   color: '#fb923c',
   dash:  '1 3',
+  markers: true,   // mark each peak rather than joining them with a line
   params: [
     {
       key: 'minProminence', label: 'Min prominence',

@@ -40,6 +40,7 @@ register('normalize', {
   description: 'Rescales all values to [0, 1] using min-max normalization. Useful for comparing channels with different units.',
   color:       '#a78bfa',
   dash:        '6 3',
+  axis:        'right',   // different scale from the raw data
   params:      [],   // no parameters
   fn:          normalize,
 });

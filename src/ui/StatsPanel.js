@@ -4,8 +4,6 @@
  * Subscribes to ZOOM_CHANGE and recomputes statistics from the visible
  * slice of the primary series after every pan or zoom (throttled to RAF).
  *
- * Optionally highlights the value under the cursor on CURSOR_MOVE.
- *
  * Writes into pre-existing statusbar DOM elements by id — it does not
  * create or remove any DOM nodes.
  *
@@ -61,10 +59,7 @@ export class StatsPanel {
 
     this._unsubZoom   = events.on(EVENTS.ZOOM_CHANGE,  () => this._computeRaf());
     this._unsubReset  = events.on(EVENTS.ZOOM_RESET,   () => this._computeRaf());
-    this._unsubCursor = events.on(EVENTS.CURSOR_MOVE,  ({ t, values }) => this._onCursor(t, values));
-    this._unsubLeave  = events.on(EVENTS.CURSOR_LEAVE, () => this._onCursorLeave());
 
-    this._cursorActive = false;
   }
 
   // ── Public API ─────────────────────────────────────────────────────────────
@@ -95,15 +90,11 @@ export class StatsPanel {
     this._computeRaf.cancel();
     this._unsubZoom();
     this._unsubReset();
-    this._unsubCursor();
-    this._unsubLeave();
   }
 
   // ── Compute ────────────────────────────────────────────────────────────────
 
   _compute() {
-    if (this._cursorActive) return;   // don't overwrite cursor display mid-hover
-
     const xs = this._chart.getXScale();
     if (!xs || !this._samples.length) {
       this._clear();
@@ -141,23 +132,6 @@ export class StatsPanel {
   }
 
   // ── Cursor highlight ───────────────────────────────────────────────────────
-
-  /**
-   * While the cursor is over the chart, briefly show the cursor value
-   * in the mean slot and suppress normal stat updates.
-   */
-  _onCursor(t, values) {
-    this._cursorActive = true;
-    const unit = this._opts.unit;
-    if (values?.raw !== undefined) {
-      this._setText('mean', formatWithUnit(values.raw, unit, 4));
-    }
-  }
-
-  _onCursorLeave() {
-    this._cursorActive = false;
-    this._compute();
-  }
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 

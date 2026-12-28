@@ -9,12 +9,16 @@
  * On selection, resolves the range to { start: Date, end: Date, preset }
  * and emits EVENTS.RANGE_CHANGE. The caller (Explorer) handles the fetch.
  *
+ * Presets count back from the anchor (the field's last entry) when one is
+ * set with setAnchor(), otherwise from the current time.
+ *
  * Also listens for ZOOM_RESET to restore the active preset highlight
  * when the chart double-clicks to reset.
  *
  * Usage:
  *   const picker = new DateRangePicker(containerEl);
- *   picker.setPreset('24h');      // programmatic selection (e.g. from session)
+ *   picker.setAnchor(lastEntry.t);
+ *   picker.setPreset('30d');      // programmatic selection (e.g. from session)
  *   picker.setCustomRange(start, end);
  *   picker.destroy();
  */
@@ -34,6 +38,8 @@ const PRESETS = [
   { key: 'all', label: 'All', ms: null },  // ms: null → caller fetches all
 ];
 
+const DEFAULT_SPAN_MS = 30 * 24 * 60 * 60 * 1000;   // custom input default
+
 export class DateRangePicker {
   /**
    * @param {HTMLElement} containerEl  Element to render into
@@ -44,6 +50,7 @@ export class DateRangePicker {
     this._container    = containerEl;
     this._opts         = { defaultPreset: '24h', ...opts };
     this._activePreset = null;
+    this._anchor       = null;       // Date presets count back from; null → now
     this._mode         = 'preset';   // 'preset' | 'custom'
     this._cleanups     = [];
 
@@ -54,14 +61,27 @@ export class DateRangePicker {
   // ── Public API ─────────────────────────────────────────────────────────────
 
   /**
+   * Set the date that presets count back from, and default the custom
+   * inputs to the 30 days up to it. Does not emit RANGE_CHANGE.
+   * @param {Date|null} date  Last entry of the field; null → current time
+   */
+  setAnchor(date) {
+    this._anchor = date instanceof Date && !isNaN(date) ? date : null;
+    // Leave a custom range the user is working with untouched
+    if (this._mode === 'preset') this._fillDefaultInputs();
+  }
+
+  /**
    * Programmatically activate a preset (e.g. restoring from session).
-   * Emits RANGE_CHANGE.
+   * Switches back to preset mode if needed. Emits RANGE_CHANGE once.
    * @param {string} key  e.g. '24h', '7d', 'all'
    */
   setPreset(key) {
     const preset = PRESETS.find((p) => p.key === key);
     if (!preset) return;
-    this._activatePreset(preset, { emit: true });
+    this._activatePreset(preset, { emit: false });
+    if (this._mode === 'preset') this._emitPreset(preset);
+    else this._switchMode('preset');   // emits the active preset
   }
 
   /**
@@ -83,7 +103,7 @@ export class DateRangePicker {
    */
   getRange() {
     if (this._mode === 'preset' && this._activePreset) {
-      return _resolvePreset(this._activePreset);
+      return _resolvePreset(this._activePreset, this._anchor);
     }
     if (this._mode === 'custom') {
       return this._resolveCustomInputs();
@@ -154,10 +174,7 @@ export class DateRangePicker {
       attrs: { type: 'datetime-local' },
     });
 
-    // Default custom inputs to last 24h
-    const now = new Date();
-    this._endInput.value   = toDatetimeLocal(now);
-    this._startInput.value = toDatetimeLocal(new Date(now - 86_400_000));
+    this._fillDefaultInputs();
 
     this._loadBtn = btn('Load', { cls: 'drp-load-btn tbtn' });
     this._cleanups.push(
@@ -192,6 +209,16 @@ export class DateRangePicker {
       const def = PRESETS.find((p) => p.key === this._opts.defaultPreset) ?? PRESETS[2];
       this._activatePreset(def, { emit: false });
     }
+  }
+
+  // ── Custom input defaults ──────────────────────────────────────────────────
+
+  _fillDefaultInputs() {
+    const last = this._anchor ?? new Date();
+    // The inputs hold whole minutes: round the end up so the last entry is kept
+    const end = new Date(Math.ceil(last.getTime() / 60_000) * 60_000);
+    this._endInput.value   = toDatetimeLocal(end);
+    this._startInput.value = toDatetimeLocal(new Date(end - DEFAULT_SPAN_MS));
   }
 
   // ── Mode switching ─────────────────────────────────────────────────────────
@@ -230,7 +257,7 @@ export class DateRangePicker {
   }
 
   _emitPreset(preset) {
-    const range = _resolvePreset(preset);
+    const range = _resolvePreset(preset, this._anchor);
     events.emit(EVENTS.RANGE_CHANGE, range);
   }
 
@@ -289,10 +316,11 @@ export class DateRangePicker {
  * Resolve a preset definition to a concrete { start, end, preset } range.
  * For 'all', start is null — the caller (thingspeak.getFeed) handles it.
  * @param {{ key: string, ms: number|null }} preset
+ * @param {Date|null} anchor  End of the range; null → current time
  * @returns {{ start: Date|null, end: Date, preset: string }}
  */
-function _resolvePreset(preset) {
-  const end   = new Date();
+function _resolvePreset(preset, anchor) {
+  const end   = anchor ? new Date(anchor) : new Date();
   const start = preset.ms !== null ? new Date(end - preset.ms) : null;
   return { start, end, preset: preset.key };
 }

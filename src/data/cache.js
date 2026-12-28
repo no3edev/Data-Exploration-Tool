@@ -250,15 +250,3 @@ class DataCache {
 /** Shared cache instance used by thingspeak.js */
 export const dataCache = new DataCache();
 
-/**
- * Create an isolated cache instance — useful for testing or
- * for a secondary cache with different size/age limits.
- *
- * @param {object} [opts]
- * @param {number} [opts.maxEntries]
- * @param {number} [opts.maxAgeMs]
- * @returns {DataCache}
- */
-export function createCache(opts) {
-  return new DataCache(opts);
-}

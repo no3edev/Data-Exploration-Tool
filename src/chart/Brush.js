@@ -41,12 +41,14 @@ export class Brush {
 
     this._renderRaf = throttleRaf(() => this._render());
     this._build();
+    this._renderRaf();   // start in the empty state until data arrives
   }
 
   // ── Public API ─────────────────────────────────────────────────────────────
 
   /**
    * Set the full dataset and redraw the overview.
+   * An empty array clears the overview and disables the brush.
    * @param {Array<{t:Date,v:number}>} samples
    */
   setData(samples) {
@@ -62,10 +64,8 @@ export class Brush {
    */
   resize() {
     this._build();
-    if (this._samples.length) {
-      this._fitScales();
-      this._renderRaf();
-    }
+    this._fitScales();   // no-op without data
+    this._renderRaf();
   }
 
   /**
@@ -139,11 +139,17 @@ export class Brush {
   // ── Render ─────────────────────────────────────────────────────────────────
 
   _render() {
-    if (!this._svg || !this._samples.length) return;
-    const { iW, iH } = this._dims();
+    if (!this._svg) return;
+    const { iH } = this._dims();
+    const empty  = this._samples.length === 0;
 
-    // Overview path
+    // Erase the previous drawing even when there is nothing new to draw
     this._gPath.selectAll('*').remove();
+    this._gBrush.style('display', empty ? 'none' : null);
+    if (empty) {
+      this._gAxis.selectAll('*').remove();
+      return;
+    }
 
     const defined = (d) =>
       isFinite(this._xScale(d.t)) && isFinite(this._yScale(d.v));
@@ -224,7 +230,7 @@ export class Brush {
    * @param {[Date, Date]} xDomain
    */
   _onExternalZoom(xDomain) {
-    if (!xDomain || !this._xScale) return;
+    if (!xDomain || !this._xScale || !this._samples.length) return;
     const [t0, t1]  = xDomain;
     const fullDomain = this._xScale.domain();
 
