@@ -74,6 +74,8 @@ Channel Explorer is the main workspace for investigating historical sensor data.
 
 Each field opens with its last 30 days of recorded data. You can select a predefined period or specify a custom date and time range.
 
+![Explorer](docs/images/explorer.png)
+
 ### Working with the chart
 
 The interactive chart allows you to:
