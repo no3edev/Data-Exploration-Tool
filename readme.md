@@ -32,6 +32,7 @@ A responsive single-page web application for exploring IoT sensor data from Thin
 - Scroll to zoom X; Shift+scroll to zoom Y; drag to pan; double-click to reset
 - Overview timeline stays in sync with the main chart
 - Hover readout with the raw and analysis values
+- Lines break where readings are missing for more than 5× the usual interval
 - **Raw data toggle**; raw data is faded while an analysis is shown
 - **Reset** returns to the opening view and keeps annotations
 
@@ -41,7 +42,7 @@ A responsive single-page web application for exploring IoT sensor data from Thin
 - Savitzky–Golay filter (window + polynomial degree)
 - Normalize to [0, 1] (right-hand axis)
 - Derivative dv/dt per second / minute / hour (right-hand axis)
-- Peak Detector (markers)
+- Peak Detector (markers; thresholds are a percentage of the data’s range)
 - Min/Max markers — live horizontal reference lines for the visible range
 
 **Annotations** — fully interactive, directly on the chart
@@ -144,6 +145,7 @@ src/
 │
 ├── utils/
 │   ├── events.js            Pub/sub event bus + EVENTS constant catalogue
+│   ├── series.js            Gap detection for drawing
 │   ├── format.js            Date, duration, number, unit, and trend formatters
 │   └── dom.js               Element helpers, throttleRaf, listen
 │

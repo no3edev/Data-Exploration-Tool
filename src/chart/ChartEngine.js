@@ -24,6 +24,7 @@
  *   - Manage annotations (delegated to Annotations.js)
  */
 
+import { gapLimit, gapMarker, breakAtGaps } from '../utils/series.js';
 import { events, EVENTS } from '../utils/events.js';
 import { throttleRaf }    from '../utils/dom.js';
 import { axisTimeFormatter, formatFixed } from '../utils/format.js';
@@ -696,7 +697,7 @@ export class ChartEngine {
     const to     = Math.min(samples.length, bisect.right(samples, t1) + 1);
 
     if (to - from <= iW * 2) {
-      return { points: samples.slice(from, to), curve: d3.curveCatmullRom.alpha(0.5) };
+      return { points: breakAtGaps(samples, from, to), curve: d3.curveCatmullRom.alpha(0.5) };
     }
 
     const points = [samples[from]];
@@ -707,8 +708,16 @@ export class ChartEngine {
       points.push(pair[0]);
       if (pair[1] !== pair[0]) points.push(pair[1]);
     };
+    const limit = gapLimit(samples);
     for (let i = from; i < to; i++) {
       const d = samples[i];
+      // Gaps are judged on the full series, before points are dropped
+      if (i > from && d.t - samples[i - 1].t > limit) {
+        flush();
+        points.push(gapMarker(d));
+        column = null;
+        lo = hi = null;
+      }
       const c = Math.floor(this._xs(d.t));
       if (c !== column) {
         flush();

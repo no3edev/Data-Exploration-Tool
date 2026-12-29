@@ -19,6 +19,8 @@ All notable changes to ThingSpeak Sensor Explorer are documented here.
 - Raw data is drawn under analysis lines and faded; Normalize and Derivative use a right-hand axis; peaks are markers
 - Long series are reduced to the minimum and maximum per pixel before drawing
 - The unit appears in the Y axis title instead of on every tick
+- Peak Detector thresholds are a percentage of the data’s range (default prominence 5%)
+- Lines break across gaps longer than 5× the median sample interval
 
 ### Fixed
 - Ranges over 8,000 entries silently lost older data

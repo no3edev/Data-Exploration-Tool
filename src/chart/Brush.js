@@ -20,6 +20,7 @@
 
 import { events, EVENTS } from '../utils/events.js';
 import { throttleRaf }    from '../utils/dom.js';
+import { breakAtGaps }    from '../utils/series.js';
 
 // ── Layout ────────────────────────────────────────────────────────────────────
 
@@ -154,6 +155,8 @@ export class Brush {
     const defined = (d) =>
       isFinite(this._xScale(d.t)) && isFinite(this._yScale(d.v));
 
+    const points = breakAtGaps(this._samples);
+
     // Area fill
     const areaGen = d3.area()
       .x((d) => this._xScale(d.t))
@@ -162,7 +165,7 @@ export class Brush {
       .defined(defined)
       .curve(d3.curveCatmullRom.alpha(0.5));
 
-    const areaD = areaGen(this._samples);
+    const areaD = areaGen(points);
     if (areaD) {
       this._gPath.append('path')
         .attr('d', areaD)
@@ -177,12 +180,13 @@ export class Brush {
       .defined(defined)
       .curve(d3.curveCatmullRom.alpha(0.5));
 
-    const lineD = lineGen(this._samples);
+    const lineD = lineGen(points);
     if (lineD) {
       this._gPath.append('path')
         .attr('d', lineD)
         .attr('stroke', PRIMARY)
         .attr('stroke-width', 1)
+        .attr('stroke-linecap', 'round')
         .attr('fill', 'none')
         .attr('opacity', 0.5);
     }

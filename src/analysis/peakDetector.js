@@ -429,8 +429,23 @@ export function peaksToAnnotations(peaks, opts = {}) {
  * @param {object} params
  * @returns {Array<{t:Date,v:number}> & { peaks: Peak[] }}
  */
+/**
+ * The sliders give prominence and height as a percentage of the data's
+ * range, so one setting suits fields of any magnitude. detectPeaks() itself
+ * takes absolute values.
+ */
 function peakDetectorFn(samples, params) {
-  const peaks = detectPeaks(samples, params);
+  let lo = Infinity, hi = -Infinity;
+  for (const d of samples) {
+    if (d.v < lo) lo = d.v;
+    if (d.v > hi) hi = d.v;
+  }
+  const percent = (p) => (hi - lo) * (p ?? 0) / 100;
+  const peaks = detectPeaks(samples, {
+    ...params,
+    minProminence: percent(params.minProminencePct),
+    minHeight:     percent(params.minHeightPct),
+  });
   const markers = peaks.map((p) => ({ t: p.peakTime, v: p.peakValue }));
   markers.peaks = peaks;
   return markers;
@@ -467,13 +482,13 @@ register('peaks', {
   markers: true,   // mark each peak rather than joining them with a line
   params: [
     {
-      key: 'minProminence', label: 'Min prominence',
-      min: 0, max: 100, step: 0.1, defaultValue: 1,
+      key: 'minProminencePct', label: 'Min prominence (% of range)',
+      min: 0, max: 100, step: 0.5, defaultValue: 5,
       fmt: (v) => v.toFixed(1),
     },
     {
-      key: 'minHeight', label: 'Min height',
-      min: 0, max: 100, step: 0.1, defaultValue: 0,
+      key: 'minHeightPct', label: 'Min height (% of range)',
+      min: 0, max: 100, step: 0.5, defaultValue: 0,
       fmt: (v) => v.toFixed(1),
     },
     {
