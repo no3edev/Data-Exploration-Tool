@@ -2,13 +2,13 @@
  * router.js — Hash-based single-page router and application entry point
  *
  * Routes:
- *   #connect                → Connect screen
+ *   #connect                → Channels screen (connections and fields)
  *   #dashboard              → Dashboard view
  *   #channel/:id/:field     → Explorer view for that channel + field
  *   (anything else)         → redirect to #dashboard
  *
- * The dashboard redirects to #connect while no field is ticked, and a
- * channel route does so while that channel is not connected.
+ * The dashboard redirects to #connect while no field is ticked. A channel route redirects to
+ * #connect while that channel is not connected.
  *
  * Lifecycle:
  *   1. Import analysis/index.js → triggers all register() calls
@@ -51,6 +51,10 @@ document.addEventListener('DOMContentLoaded', () => {
   events.on(EVENTS.VIEW_CHANGE, ({ view }) => {
     const refreshBtn = document.getElementById('refresh-all');
     if (refreshBtn) refreshBtn.style.display = view === 'dashboard' ? '' : 'none';
+    const menuBtn = document.getElementById('menu-toggle');
+    if (menuBtn) menuBtn.style.display = view === 'explorer' ? '' : 'none';
+    const statusBar = document.getElementById('statusbar');
+    if (statusBar) statusBar.style.display = view === 'explorer' ? '' : 'none';
   });
 
   // Initial route — after subscribing, so its VIEW_CHANGE is heard
@@ -177,7 +181,7 @@ function _updateTopbar({ view, channelId, fieldNo }) {
   if (view === 'dashboard') {
     document.title = 'ThingSpeak Explorer';
   } else if (view === 'connect') {
-    document.title = 'Connect — ThingSpeak Explorer';
+    document.title = 'Channels — ThingSpeak Explorer';
   } else {
     document.title = `Channel ${channelId} · Field ${fieldNo} — ThingSpeak Explorer`;
   }

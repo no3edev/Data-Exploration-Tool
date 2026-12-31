@@ -26,8 +26,10 @@ function movingAverage(samples, { window: w }) {
 
 register('ma', {
   label:       'Moving average',
-  description: 'Centred simple moving average. Larger windows smooth more aggressively.',
-  color:       '#f5a623',
+  info: [
+    'Replaces each reading with the plain average of itself and its neighbours, half the Window on each side (20 uses 21 readings). Near the start and end, it averages whatever is available. A larger window is smoother but flattens peaks.',
+  ],
+  color:       '#ffffff',
   dash:        '',
   params: [
     {

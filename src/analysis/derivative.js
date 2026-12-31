@@ -48,8 +48,10 @@ function derivative(samples, { scale }) {
 
 register('derivative', {
   label:       'Derivative',
-  description: 'Rate of change (dv/dt). Scale controls the time unit of the denominator.',
-  color:       '#f472b6',
+  info: [
+    'Shows how fast the value is changing: the difference between the next and previous readings divided by the time between them. The first and last readings use their single neighbour. Per sets the time unit, such as change per minute. Noise is amplified. Uses the right-hand axis.',
+  ],
+  color:       '#ff66e5',
   dash:        '3 3',
   axis:        'right',   // different scale from the raw data
   params: [
@@ -63,7 +65,7 @@ register('derivative', {
       fmt: (v) => {
         const r = Math.round(v);
         if (r < 60)   return `${r} s`;
-        if (r < 3600) return `${r / 60} min`;
+        if (r < 3600) return `${Number((r / 60).toFixed(1))} min`;
         return '1 h';
       },
     },

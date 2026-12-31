@@ -12,17 +12,20 @@ A responsive single-page web application for exploring IoT sensor data from Thin
 
 ## Features
 
-**Connect screen**
+**Channels**
 
 - Add any number of channels, each with its Channel ID and, if private, its Read API key
-- Tick the fields to show; units are guessed from field names and can be edited
+- All fields start ticked; each channel's **Fields** button turns them on or off and edits units (guessed from field names)
+- **Disconnect** keeps a channel under **Previously connected**, with its key and choices, ready to **Reconnect**
+- **Forget** erases a channel, including its annotations and saved views
+- **Explore** opens the dashboard
 - Keys stay in memory unless **Remember on this device** is ticked
 
 **Dashboard**
 
-- Cards for the ticked fields, grouped under each channel name
-- Sparkline (last 50 readings), last value, trend arrow, and min/mean/max of those readings
-- Status badge — `ONLINE` / `DELAYED` / `OFFLINE` — based on the age of the last value
+- One strip per ticked field, grouped under each channel name
+- Value, change over the latest quarter of the trace, a trace on a time axis shared by the channel, and a min/mean/max range scale (last 50 readings)
+- Channel status (online, delayed or offline) from its newest reading, with a note on any field that differs
 - One request per channel, refreshed every 60 seconds or with the topbar button
 
 **Channel Explorer**
@@ -42,7 +45,10 @@ A responsive single-page web application for exploring IoT sensor data from Thin
 - Savitzky–Golay filter (window + polynomial degree)
 - Normalize to [0, 1] (right-hand axis)
 - Derivative dv/dt per second / minute / hour (right-hand axis)
-- Peak Detector (markers; thresholds are a percentage of the data’s range)
+- Peak Detector (markers; prominence threshold is a percentage of the data’s range)
+- An ⓘ button beside each module explains how it is calculated
+- Click an annotation in the list to centre and highlight it
+- With raw data off, annotations follow the last analysis line switched on; peak and Min/Max markers are hidden
 - Min/Max markers — live horizontal reference lines for the visible range
 
 **Annotations** — fully interactive, directly on the chart
@@ -87,7 +93,7 @@ Then open `http://localhost:8000` in your browser.
 
 Open the app and enter a Channel ID (shown on the channel's page on ThingSpeak). Private channels also need the channel's **Read** API key. Do not enter a User API key or a Write key.
 
-Saved keys are readable by anyone using the same browser profile.
+With **Remember on this device** ticked, the app opens straight on the dashboard next time. Saved keys, including those of disconnected channels, are readable by anyone using the same browser profile.
 
 ---
 
@@ -152,7 +158,7 @@ src/
 ├── data/
 │   ├── cache.js             LRU cache (in-memory + sessionStorage, 5 min TTL)
 │   ├── thingspeak.js        ThingSpeak REST API adapter with pagination
-│   ├── connections.js       Connected channels, keys and ticked fields
+│   ├── connections.js       Connected and past channels, keys and ticked fields
 │   └── session.js           Save/load/export session state
 │
 ├── analysis/
@@ -173,7 +179,7 @@ src/
 │   └── MinMaxMarkers.js     Visible-range min/max reference lines
 │
 └── ui/
-    ├── ConnectScreen.js     Add channels and tick fields
+    ├── ConnectScreen.js     Channels and their fields
     ├── DateRangePicker.js   Preset strip + custom datetime inputs
     ├── AnalysisPanel.js     Layer toggles and parameter sliders
     ├── AnnotationEditor.js  Add/edit modal
@@ -225,7 +231,7 @@ Not supported: IE11, pre-Chromium Edge.
 | Max results per request | 8,000 entries |
 | Free account rate limit | ~1 request / 15 s per channel |
 | Public channel | No API key required |
-| Private channel | Read API key, entered on the Connect screen |
+| Private channel | Read API key, entered on the Channels screen |
 
 `loadRange()` pages backwards through ranges longer than 8,000 entries, up to 30 requests (240,000 entries). A notice appears if older readings had to be left out.
 

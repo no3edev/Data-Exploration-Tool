@@ -24,8 +24,8 @@ import { throttleRaf }                 from '../utils/dom.js';
 
 // ── Visual constants ──────────────────────────────────────────────────────────
 
-const COLOR_MIN    = '#3ecf8e';   // green
-const COLOR_MAX    = '#f76f6f';   // red
+const COLOR_MIN    = '#93bf9e';   // green
+const COLOR_MAX    = '#dc8f86';   // red
 const DASH         = '5 3';
 const LINE_OPACITY = 0.7;
 const DOT_R        = 4;
@@ -52,6 +52,10 @@ export class MinMaxMarkers {
     });
 
     this._buildGroup();
+    // Hide or show with the raw line
+    this._unsubRender = this._chart.onRender(() => {
+      if (this._enabled) this._renderRaf();
+    });
   }
 
   // ── Public API ─────────────────────────────────────────────────────────────
@@ -103,6 +107,7 @@ export class MinMaxMarkers {
   destroy() {
     this._renderRaf.cancel();
     this._unsubZoom();
+    this._unsubRender();
     if (this._gMarkers) this._gMarkers.remove();
   }
 
@@ -125,6 +130,7 @@ export class MinMaxMarkers {
 
   _render() {
     this._clear();
+    if (!this._chart.isDataVisible()) return;   // they mark raw values
     if (!this._enabled || !this._samples.length) return;
 
     const xs     = this._chart.getXScale();
@@ -200,7 +206,7 @@ export class MinMaxMarkers {
     // Measure text to size the background rect
     const tmp   = this._gMarkers.append('text')
       .attr('font-size',   LABEL_FONT_SIZE)
-      .attr('font-family', 'system-ui, sans-serif')
+      .attr('font-family', "'IBM Plex Sans', system-ui, sans-serif")
       .text(fullText);
     const textW = tmp.node().getComputedTextLength?.() || fullText.length * 6;
     tmp.remove();
@@ -239,7 +245,7 @@ export class MinMaxMarkers {
       .attr('x',           LABEL_OFFSET + LABEL_PAD.x)
       .attr('y',           textY)
       .attr('font-size',   LABEL_FONT_SIZE)
-      .attr('font-family', 'system-ui, sans-serif')
+      .attr('font-family', "'IBM Plex Sans', system-ui, sans-serif")
       .attr('fill',        color)
       .attr('font-weight', '500')
       .text(fullText);

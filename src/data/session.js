@@ -229,6 +229,23 @@ function moveLegacy(key, channelId, fieldNo) {
   return state;
 }
 
+/**
+ * Erase everything saved for a channel: view settings and annotations of
+ * all its fields, including an old single-slot session.
+ * @param {number} channelId
+ */
+export function deleteSessions(channelId) {
+  const prefix = `${LEGACY_KEY}:${channelId}:`;
+  try {
+    Object.keys(localStorage)
+      .filter((k) => k.startsWith(prefix))
+      .forEach(storageDelete);
+  } catch (_) {
+    return;   // storage unavailable: nothing was saved
+  }
+  if (readState(LEGACY_KEY)?.channelId === Number(channelId)) storageDelete(LEGACY_KEY);
+}
+
 // ── JSON Export ───────────────────────────────────────────────────────────────
 
 /**

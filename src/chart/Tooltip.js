@@ -26,7 +26,7 @@ import { formatTimestamp, formatWithUnit }              from '../utils/format.js
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const HAIRLINE_COLOR = '#5a6278';
+const HAIRLINE_COLOR = '#9a9f9c';
 const DOT_RADIUS     = 4;
 const DOT_STROKE     = 2;
 const PANEL_OFFSET_X = 14;   // px right of cursor
@@ -107,14 +107,13 @@ export class Tooltip {
       'pointer-events:none',
       'display:none',
       'z-index:20',
-      'background:var(--bg1)',
+      'background:var(--bg2)',
       'border:1px solid var(--border2)',
-      'border-radius:6px',
+      'border-radius:var(--r)',
       'padding:8px 12px',
       'font-size:12px',
       'color:var(--text0)',
       'min-width:160px',
-      'box-shadow:0 4px 16px rgba(0,0,0,.4)',
       'white-space:nowrap',
     ].join(';');
     this._wrapEl.style.position = 'relative';
@@ -209,12 +208,14 @@ export class Tooltip {
 
     // Rebuild dots
     this._gDots.selectAll('*').remove();
-    if (this._chart._dataVisible) this._addDot(cx, ys(nearest.v), '#4f8ef7', iW);
+    if (this._chart._dataVisible) this._addDot(cx, ys(nearest.v), this._chart.color, iW);
 
     // Layer dots + values for panel
     const layerValues = {};
     for (const [id, layer] of Object.entries(this._layers)) {
       if (!layer.enabled || !layer.samples?.length) continue;
+      // Hidden markers are not reported either
+      if (this._chart._layers.get(id)?.markers && !this._chart.isDataVisible()) continue;
       const point = this._nearest(layer.samples, tCursor);
       const lx    = xs(point.t);
       // Markers are isolated events: report one only when the cursor is on it
@@ -294,7 +295,7 @@ export class Tooltip {
     this._panel.innerHTML =
       `<div class="tt-time">${formatTimestamp(nearest.t)}</div>
        <div class="tt-row">
-         <span class="tt-swatch" style="background:#4f8ef7"></span>
+         <span class="tt-swatch" style="background:${this._chart.color}"></span>
          <span class="tt-label">${_esc(rawLabel)}</span>
          <span class="tt-value">${formatWithUnit(nearest.v, unit)}</span>
        </div>

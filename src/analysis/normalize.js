@@ -37,8 +37,10 @@ function normalize(samples, _params) {
 
 register('normalize', {
   label:       'Normalize',
-  description: 'Rescales all values to [0, 1] using min-max normalization. Useful for comparing channels with different units.',
-  color:       '#a78bfa',
+  info: [
+    'Rescales the data to 0–1: (value − minimum) ÷ (maximum − minimum). The shape is unchanged. One extreme value compresses everything else. A constant signal shows as 0.5. Uses the right-hand axis.',
+  ],
+  color:       '#c79bff',
   dash:        '6 3',
   axis:        'right',   // different scale from the raw data
   params:      [],   // no parameters

@@ -115,13 +115,19 @@ export class AnalysisPanel {
     this._container.innerHTML = '';
     this._rows = {};   // { [id]: { checkEl, swatch, paramRows: [{sliderEl, valEl, def}] } }
 
+    this._container.appendChild(el('p', {
+      cls:  'analysis-note',
+      text: 'Calculations use all loaded readings, not only the zoomed view. '
+          + 'Window and distance settings count readings, not minutes.',
+    }));
+
     // ── Raw data toggle (always first) ────────────────────────────────────────
     const rawRoot   = div('analysis-module' + (this._rawDataVisible ? ' enabled' : ''));
     const rawHeader = div('analysis-header');
 
     this._rawSwatch = el('span', {
       cls:   'analysis-swatch',
-      style: { background: '#4f8ef7', opacity: this._rawDataVisible ? '1' : '0.35' },
+      style: { background: 'var(--field, #5aa2ff)', opacity: this._rawDataVisible ? '1' : '0.35' },
     });
 
     const rawCheckId   = 'analysis-toggle-raw';
@@ -203,9 +209,6 @@ export class AnalysisPanel {
       text:  mod.label,
     });
 
-    // Description tooltip on the label (title attribute)
-    if (mod.description) labelEl.title = mod.description;
-
     this._cleanups.push(
       listen(checkEl, 'change', () => this._onToggle(mod.id, checkEl.checked))
     );
@@ -214,6 +217,7 @@ export class AnalysisPanel {
     header.appendChild(checkEl);
     header.appendChild(labelEl);
     rootEl.appendChild(header);
+    if (mod.info) this._addInfo(mod, header, rootEl);
 
     // ── Parameter slider rows ─────────────────────────────────────────────────
     const paramRows = [];
@@ -236,6 +240,43 @@ export class AnalysisPanel {
     }
 
     return { rootEl, checkEl, swatch, paramRows };
+  }
+
+  // ── Explanation ────────────────────────────────────────────────────────────
+
+  /**
+   * Add an ⓘ button that shows or hides the module's explanation. It works
+   * whether or not the module is enabled.
+   * mod.info: array of paragraphs (string) and bullet lists (string[]).
+   */
+  _addInfo(mod, header, rootEl) {
+    const textId = `analysis-info-${mod.id}`;
+    const textEl = el('div', {
+      cls:   'analysis-info-text',
+      attrs: { id: textId },
+      children: mod.info.map((block) => Array.isArray(block)
+        ? el('ul', { children: block.map((item) => el('li', { text: item })) })
+        : el('p', { text: block })),
+    });
+    textEl.hidden = true;
+
+    const button = el('button', {
+      cls:   'analysis-info-btn',
+      text:  'ⓘ',
+      attrs: {
+        type:            'button',
+        'aria-label':    `About ${mod.label}`,
+        'aria-expanded': 'false',
+        'aria-controls': textId,
+      },
+    });
+    this._cleanups.push(listen(button, 'click', () => {
+      textEl.hidden = !textEl.hidden;
+      button.setAttribute('aria-expanded', String(!textEl.hidden));
+    }));
+
+    header.appendChild(button);
+    rootEl.appendChild(textEl);
   }
 
   // ── Slider row ─────────────────────────────────────────────────────────────

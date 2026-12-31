@@ -30,17 +30,17 @@ import { toDatetimeLocal, fromDatetimeLocal } from '../utils/format.js';
 const CATEGORIES = ['Event', 'Anomaly', 'Maintenance', 'Note'];
 
 const COLORS = [
-  '#4f8ef7',   // accent blue
-  '#3ecf8e',   // green
-  '#f5a623',   // amber
-  '#f76f6f',   // red
-  '#a78bfa',   // purple (default annotation)
-  '#2dd4bf',   // teal
-  '#f472b6',   // pink
-  '#9aa3b8',   // muted
+  '#8fb0d6',   // accent blue
+  '#93bf9e',   // green
+  '#d4b26a',   // amber
+  '#dc8f86',   // red
+  '#ab9fd0',   // purple (default annotation)
+  '#77bdba',   // teal
+  '#cf93a6',   // pink
+  '#b9bbb5',   // muted
 ];
 
-const DEFAULT_COLOR    = '#a78bfa';
+const DEFAULT_COLOR    = '#ab9fd0';
 const DEFAULT_CATEGORY = 'Note';
 
 export class AnnotationEditor {

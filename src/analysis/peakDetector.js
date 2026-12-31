@@ -393,14 +393,14 @@ export function detectPeaks(samples, params = {}) {
  * @param {object} [opts]
  * @param {string}   [opts.unit='']        Value unit suffix for the label
  * @param {string}   [opts.category='Anomaly']
- * @param {string}   [opts.color='#fb923c']
+ * @param {string}   [opts.color='#ff9142']
  * @returns {Array<{id, t, label, category, color, comment}>}
  */
 export function peaksToAnnotations(peaks, opts = {}) {
   const {
     unit     = '',
     category = 'Anomaly',
-    color    = '#fb923c',
+    color    = '#ff9142',
   } = opts;
 
   return peaks.map((p) => ({
@@ -430,7 +430,7 @@ export function peaksToAnnotations(peaks, opts = {}) {
  * @returns {Array<{t:Date,v:number}> & { peaks: Peak[] }}
  */
 /**
- * The sliders give prominence and height as a percentage of the data's
+ * The slider gives prominence as a percentage of the data's
  * range, so one setting suits fields of any magnitude. detectPeaks() itself
  * takes absolute values.
  */
@@ -444,7 +444,6 @@ function peakDetectorFn(samples, params) {
   const peaks = detectPeaks(samples, {
     ...params,
     minProminence: percent(params.minProminencePct),
-    minHeight:     percent(params.minHeightPct),
   });
   const markers = peaks.map((p) => ({ t: p.peakTime, v: p.peakValue }));
   markers.peaks = peaks;
@@ -474,21 +473,22 @@ function _fmtDuration(ms) {
 
 register('peaks', {
   label:       'Peak Detector',
-  description: 'Detects significant peaks using topographic prominence — '
-             + 'robust against noise, correctly separates nearby peaks, '
-             + 'and reports start/end, height, prominence, width, duration, and area for each one.',
-  color: '#fb923c',
+  info: [
+    'Finds local high points and keeps those that stand out enough. A peak’s prominence is its height above the higher of the two lowest points separating it from taller ground (or the data’s end) on each side.',
+    [
+      'Min prominence: threshold as a percentage of the data’s range.',
+      'Min width: readings between where the peak starts and ends, at its base level.',
+      'Min distance: of peaks closer than this many readings, the most prominent is kept.',
+      'Smoothing: averages the data to locate peaks. Markers and measurements still use the raw values.',
+    ],
+  ],
+  color: '#ff9142',
   dash:  '1 3',
   markers: true,   // mark each peak rather than joining them with a line
   params: [
     {
       key: 'minProminencePct', label: 'Min prominence (% of range)',
       min: 0, max: 100, step: 0.5, defaultValue: 5,
-      fmt: (v) => v.toFixed(1),
-    },
-    {
-      key: 'minHeightPct', label: 'Min height (% of range)',
-      min: 0, max: 100, step: 0.5, defaultValue: 0,
       fmt: (v) => v.toFixed(1),
     },
     {

@@ -45,14 +45,14 @@ const HIT_WIDTH     = 20;    // px wide invisible grab target per marker
 const DRAG_THRESHOLD = 4;    // px movement before drag mode activates
 
 const CATEGORY_COLORS = {
-  Event:       '#4f8ef7',
-  Anomaly:     '#f76f6f',
-  Maintenance: '#a78bfa',
-  Note:        '#9aa3b8',
+  Event:       '#8fb0d6',
+  Anomaly:     '#dc8f86',
+  Maintenance: '#ab9fd0',
+  Note:        '#b9bbb5',
 };
 
 const DEFAULT_CATEGORY = 'Note';
-const DEFAULT_COLOR    = '#9aa3b8';
+const DEFAULT_COLOR    = '#b9bbb5';
 const DEFAULT_LABEL    = 'New';
 
 export class Annotations {
@@ -72,6 +72,7 @@ export class Annotations {
       ...opts,
     };
     this._annotations = [];
+    this._selectedId  = null;
     this._bisect      = d3.bisector((d) => d.t).left;
     this._renderRaf   = throttleRaf(() => this._render());
     this._dragging    = false;
@@ -81,6 +82,10 @@ export class Annotations {
     });
 
     this._buildGroup();
+    // Follow the line when layers or raw visibility change
+    this._unsubRender = this._chart.onRender(() => {
+      if (!this._dragging) this._renderRaf();
+    });
   }
 
   // ── Public API ─────────────────────────────────────────────────────────────
@@ -101,6 +106,12 @@ export class Annotations {
     this._renderRaf();
   }
 
+  /** Highlight one annotation; null clears the highlight. */
+  setSelected(id) {
+    this._selectedId = id;
+    this._renderRaf();
+  }
+
   setPlacementDefaults({ color, category, label } = {}) {
     if (color)    this._opts.defaultColor    = color;
     if (category) this._opts.defaultCategory = category;
@@ -115,6 +126,7 @@ export class Annotations {
   destroy() {
     this._renderRaf.cancel();
     this._unsubZoom();
+    this._unsubRender();
     this._detachClickToPlace();
     if (this._gAnnotations) this._gAnnotations.remove();
   }
@@ -199,11 +211,9 @@ export class Annotations {
     if (!this._gAnnotations) return;
 
     const xs      = this._chart.getXScale();
-    const ys      = this._chart.getYScale();
-    const samples = this._chart._samples;
+    const series  = this._chart.getAnchorSeries();
     const { iW, iH } = this._chart.getInnerDims();
-
-    if (!xs || !ys) return;
+    if (!xs) return;
 
     // Remove all children except the background rect
     this._gAnnotations.selectAll('g.annotation').remove();
@@ -220,11 +230,12 @@ export class Annotations {
       const cx = xs(t);
       if (!isFinite(cx) || cx < 0 || cx > iW) continue;
 
-      const color = ann.color || CATEGORY_COLORS[ann.category] || '#9aa3b8';
-      const cy    = this._seriesY(t, samples, ys, iH);
+      const color = ann.color || CATEGORY_COLORS[ann.category] || '#b9bbb5';
+      const cy    = series ? this._seriesY(t, series.samples, series.yScale, iH) : NaN;
+      const selected = ann.id === this._selectedId;
 
       const g = this._gAnnotations.append('g')
-        .attr('class', 'annotation')
+        .attr('class', selected ? 'annotation selected' : 'annotation')
         .attr('data-id', ann.id);
 
       // ── Vertical dashed line ──────────────────────────────────────────────
@@ -233,9 +244,9 @@ export class Annotations {
         .attr('x1', cx).attr('x2', cx)
         .attr('y1', 0).attr('y2', iH)
         .attr('stroke', color)
-        .attr('stroke-width', 1)
-        .attr('stroke-dasharray', '4 3')
-        .attr('opacity', LINE_OPACITY);
+        .attr('stroke-width', selected ? 2.5 : 1)
+        .attr('stroke-dasharray', selected ? null : '4 3')
+        .attr('opacity', selected ? 1 : LINE_OPACITY);
 
       // ── Wide invisible hit area ───────────────────────────────────────────
       // Must be before diamond/label in DOM so it underlies them and
@@ -262,6 +273,10 @@ export class Annotations {
 
       // ── Label tag ─────────────────────────────────────────────────────────
       this._drawLabel(g, cx, cy, ann, color, iH);
+      if (selected) {
+        g.select('.ann-label-bg').attr('stroke', 'var(--text0)').attr('stroke-width', 2).attr('opacity', 1);
+        g.raise();
+      }
 
       // ── All interactions on the group ─────────────────────────────────────
       this._attachMarkerInteractions(g, ann, iH);
@@ -296,8 +311,9 @@ export class Annotations {
     });
     g.on('mouseleave', function () {
       if (self._dragging) return;
-      d3.select(this).select('.ann-line').attr('opacity', LINE_OPACITY);
-      d3.select(this).select('.ann-label-bg').attr('opacity', 0.88);
+      const selected = this.classList.contains('selected');
+      d3.select(this).select('.ann-line').attr('opacity', selected ? 1 : LINE_OPACITY);
+      d3.select(this).select('.ann-label-bg').attr('opacity', selected ? 1 : 0.88);
     });
 
     // ── Drag to reposition ────────────────────────────────────────────────────
@@ -323,8 +339,8 @@ export class Annotations {
         if (!snapped) return;
 
         const newX = xs(snapped.t);
-        const ys   = self._chart.getYScale();
-        const cy   = self._seriesY(snapped.t, samples, ys, iH);
+        const series = self._chart.getAnchorSeries();
+        const cy     = series ? self._seriesY(snapped.t, series.samples, series.yScale, iH) : NaN;
         const ds   = DIAMOND_SIZE;
 
         g.select('.ann-line').attr('x1', newX).attr('x2', newX);
@@ -374,8 +390,8 @@ export class Annotations {
       .attr('y', bgY + bgH - LABEL_PADDING.y - 1)
       .attr('text-anchor', 'middle')
       .attr('font-size', '11px')
-      .attr('font-family', 'system-ui, sans-serif')
-      .attr('fill', '#ffffff')
+      .attr('font-family', "'IBM Plex Sans', system-ui, sans-serif")
+      .attr('fill', '#1c1f21')
       .attr('font-weight', '500')
       .style('pointer-events', 'none')
       .text(labelText);
@@ -410,7 +426,7 @@ export class Annotations {
   _labelGeometry(cx, cy, labelText, iH) {
     const tmp   = this._gAnnotations.append('text')
       .attr('font-size', '11px')
-      .attr('font-family', 'system-ui, sans-serif')
+      .attr('font-family', "'IBM Plex Sans', system-ui, sans-serif")
       .text(labelText);
     const textW = tmp.node().getComputedTextLength?.() || labelText.length * 6.5;
     tmp.remove();

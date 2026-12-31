@@ -1,19 +1,19 @@
 /**
- * Dashboard.js — Field cards grouped by channel (landing page)
+ * Dashboard.js — Field strips grouped by channel (landing page)
  *
- * Shows the fields ticked on the Connect screen. Each channel is fetched with one
- * request and its cards are listed under its name.
+ * Shows the fields ticked on the Channels screen. Each channel is
+ * fetched with one request and its strips are listed under its name.
  *
- * Each card shows:
- *   - Status badge (ONLINE / DELAYED / OFFLINE)
- *   - Channel label + field
- *   - D3 micro sparkline (no axes, just the shape)
- *   - Last value + trend arrow vs. value from 1/4 of the sparkline ago
- *   - 24 h statistics row: Min · Mean · Max
- *   - "Open" button → navigates to #channel/:id/:field
+ * Each strip shows:
+ *   - Field name, last value and change over the latest quarter of the trace
+ *   - D3 trace on a time axis shared by the channel
+ *   - Range scale: min, mean, max and last value of the trace's readings
  *
- * Cards auto-refresh on REFRESH_INTERVAL_MS.
- * A global refresh can be triggered by clicking the topbar refresh button.
+ * The channel heading shows the status of its newest reading; a strip adds a
+ * note when its own status differs. Clicking a strip, or pressing Enter on it,
+ * opens #channel/:id/:field.
+ *
+ * Strips auto-refresh on REFRESH_INTERVAL_MS and on the topbar refresh button.
  *
  * Usage:
  *   const dash = new Dashboard(containerEl);
@@ -24,7 +24,6 @@ import { REFRESH_INTERVAL_MS, SPARKLINE_POINTS } from '../config.js';
 import { getChannelSamples,
          getLastEntry }       from '../data/thingspeak.js';
 import { connections }        from '../data/connections.js';
-import { events, EVENTS }     from '../utils/events.js';
 import { el, div, listen }    from '../utils/dom.js';
 import {
   formatWithUnit, formatAge,
@@ -32,17 +31,15 @@ import {
   formatFixed,
 } from '../utils/format.js';
 
-// ── Sparkline visual constants ────────────────────────────────────────────────
 
-const SPARK_H     = 56;
+const SPARK_H       = 72;
 const FETCH_ENTRIES = 200;   // per channel; fields may be filled at different times
-const SPARK_COLOR = '#4f8ef7';
 
 const STATUS_LABELS = {
-  online:  'ONLINE',
-  delayed: 'DELAYED',
-  offline: 'OFFLINE',
-  unknown: 'UNKNOWN',
+  online:  'Online',
+  delayed: 'Delayed',
+  offline: 'Offline',
+  unknown: 'Unknown',
 };
 
 export class Dashboard {
@@ -51,7 +48,6 @@ export class Dashboard {
    */
   constructor(containerEl) {
     this._container  = containerEl;
-    this._cards      = [];     // [{ ch, cardEl, sparkWrap, ... }]
     this._groups     = _groupByChannel();   // [{ id, apiKey, name, fields, cards }]
     this._abort      = new AbortController();
     this._timer      = null;
@@ -80,116 +76,88 @@ export class Dashboard {
   _render() {
     this._container.innerHTML = '';
 
-    // Scrolling wrapper — #view is overflow:hidden so each view
-    // manages its own scroll. Dashboard content lives in here.
     const scrollWrap = div('dash-scroll-wrap');
+    const page = div('screen dash-page');
+    scrollWrap.appendChild(page);
     this._container.appendChild(scrollWrap);
 
-    // Page header
-    const header = div('dash-header');
-    header.appendChild(el('h2', { cls: 'dash-title', text: 'Channels' }));
-    const count = this._groups.reduce((n, g) => n + g.fields.length, 0);
-    header.appendChild(el('p', { cls: 'dash-subtitle',
-      text: `${_plural(this._groups.length, 'channel')} · ${_plural(count, 'field')}` }));
-    const manage = el('button', { cls: 'tbtn', text: 'Channels', attrs: { type: 'button' },
-      style: { marginTop: '10px' } });
+    const manage = el('button', { cls: 'tbtn screen-corner', text: 'Manage channels', attrs: { type: 'button' } });
     this._cleanups.push(listen(manage, 'click', () => { location.hash = '#connect'; }));
-    header.appendChild(manage);
-    scrollWrap.appendChild(header);
+    page.appendChild(manage);
 
-    if (this._groups.length === 0) {
-      scrollWrap.appendChild(
-        el('p', { cls: 'dash-empty', text: 'No fields to show. Choose some on the Channels screen.' })
-      );
-      return;
-    }
-
-    // One heading and card grid per channel
     this._groups.forEach((group) => {
-      const section = el('section', { cls: 'dash-group' });
-      section.appendChild(el('h3', { cls: 'dash-title dash-group-name', text: group.name,
-        style: { padding: '8px 24px 10px' } }));
-      const grid = div('dash-grid');
-      section.appendChild(grid);
-      scrollWrap.appendChild(section);
-
+      group.dot    = el('span', { cls: 'dash-status-dot status-unknown' });
+      group.status = el('span', { text: 'Loading…' });
+      const section = el('section', {
+        cls: 'dash-group',
+        children: [
+          el('h2', { cls: 'screen-title', text: group.name }),
+          el('p', { cls: 'screen-lead dash-group-status', children: [group.dot, group.status] }),
+        ],
+      });
       group.cards = group.fields.map((ch) => {
-        const card = this._buildCard(ch, this._cards.length);
-        grid.appendChild(card.cardEl);
-        this._cards.push(card);
+        const card = this._buildCard(ch);
+        section.appendChild(card.cardEl);
         return card;
       });
+      group.from = el('span');
+      group.to   = el('span');
+      section.appendChild(el('div', { cls: 'dash-axis', children: [group.from, group.to] }));
+      page.appendChild(section);
     });
   }
 
-  // ── Card DOM structure ─────────────────────────────────────────────────────
+  // ── Strip DOM structure ────────────────────────────────────────────────────
 
-  _buildCard(ch, idx) {
-    const cardEl = div('dash-card');
-    cardEl.setAttribute('data-idx', idx);
-
-    // ── Card header: channel name + field only ────────────────────────────────
-    const cardHeader = div('dash-card-header');
-    const nameWrap   = div('dash-name-wrap');
-    nameWrap.appendChild(el('span', { cls: 'dash-card-name', text: ch.label }));
-    nameWrap.appendChild(el('span', { cls: 'dash-card-field', text: `Field ${ch.field}` }));
-    cardHeader.appendChild(nameWrap);
-    cardEl.appendChild(cardHeader);
-
-    // ── Sparkline container ───────────────────────────────────────────────────
+  _buildCard(ch) {
+    const num       = el('span', { cls: 'dash-last-val', text: '—' });
+    const unit      = el('span', { cls: 'dash-unit' });
+    const trendEl   = el('span', { cls: 'dash-trend' });
+    const noteEl    = el('span', { cls: 'dash-note' });
     const sparkWrap = div('dash-sparkline-wrap');
     sparkWrap.style.height = SPARK_H + 'px';
-    cardEl.appendChild(sparkWrap);
 
-    // ── Last value + trend ────────────────────────────────────────────────────
-    const valRow  = div('dash-val-row');
-    const lastVal = el('span', { cls: 'dash-last-val', text: '—' });
-    const trendEl = el('span', { cls: 'dash-trend', text: '' });
-    const ageEl   = el('span', { cls: 'dash-age',   text: '' });
-    valRow.appendChild(lastVal);
-    valRow.appendChild(trendEl);
-    valRow.appendChild(ageEl);
-    cardEl.appendChild(valRow);
+    const lastMark = el('span', { cls: 'dash-range-last', style: { background: ch.color } });
+    const meanMark = el('span', { cls: 'dash-range-mean' });
+    const minVal   = el('span');
+    const meanVal  = el('span');
+    const maxVal   = el('span');
+    const caption  = el('span', { cls: 'dash-range-caption' });
+    const rangeEl  = el('div', {
+      cls: 'dash-range',
+      children: [
+        el('div', { cls: 'dash-range-line', children: [meanMark, lastMark] }),
+        el('div', { cls: 'dash-range-values', children: [minVal, meanVal, maxVal] }),
+        caption,
+      ],
+    });
 
-    // ── Stats row: Min · Mean · Max ───────────────────────────────────────────
-    const statsRow = div('dash-stats-row');
-    const minEl    = _statCell('Min',  '—');
-    const meanEl   = _statCell('Mean', '—');
-    const maxEl    = _statCell('Max',  '—');
-    statsRow.appendChild(minEl.wrap);
-    statsRow.appendChild(meanEl.wrap);
-    statsRow.appendChild(maxEl.wrap);
-    cardEl.appendChild(statsRow);
+    const cardEl = el('div', {
+      cls: 'dash-strip',
+      attrs: { role: 'link', tabindex: '0' },
+      children: [
+        el('div', {
+          children: [
+            el('h3', { cls: 'dash-field-name', children: [
+              el('span', { cls: 'connect-dot', style: { background: ch.color } }),
+              el('span', { text: ch.label }),
+            ] }),
+            el('p', { children: [num, unit] }),
+            trendEl,
+            noteEl,
+          ],
+        }),
+        sparkWrap,
+        rangeEl,
+      ],
+    });
 
-    // ── Card footer: status dot + text (left-aligned, no button) ─────────────
-    const footer     = div('dash-card-footer');
-    const statusDot  = el('span', { cls: 'dash-status-dot status-unknown' });
-    const statusText = el('span', { cls: 'dash-status-text', text: 'Loading…' });
-    footer.appendChild(statusDot);
-    footer.appendChild(statusText);
-    cardEl.appendChild(footer);
+    const open = () => { location.hash = `#channel/${ch.id}/${ch.field}`; };
+    this._cleanups.push(listen(cardEl, 'click', open));
+    this._cleanups.push(listen(cardEl, 'keydown', (e) => { if (e.key === 'Enter') open(); }));
 
-    // Entire card navigates on click
-    this._cleanups.push(
-      listen(cardEl, 'click', () => {
-        location.hash = `#channel/${ch.id}/${ch.field}`;
-      })
-    );
-
-    return {
-      ch,
-      cardEl,
-      footer,
-      sparkWrap,
-      statusDot,
-      statusText,
-      lastVal,
-      trendEl,
-      ageEl,
-      minVal:  minEl.val,
-      meanVal: meanEl.val,
-      maxVal:  maxEl.val,
-    };
+    return { ch, cardEl, sparkWrap, num, unit, trendEl, noteEl, rangeEl,
+      lastMark, meanMark, minVal, meanVal, maxVal, caption, samples: [], error: '' };
   }
 
   // ── Data loading ───────────────────────────────────────────────────────────
@@ -210,6 +178,7 @@ export class Dashboard {
       byField = await getChannelSamples(group.id, group.apiKey, FETCH_ENTRIES, { signal });
     } catch (err) {
       if (!this._destroyed) group.cards.forEach((card) => this._setCardError(card, err));
+      if (!this._destroyed) this._drawGroup(group);
       return;
     }
 
@@ -226,129 +195,118 @@ export class Dashboard {
         if (!this._destroyed) this._setCardError(card, err);
       }
     }));
+    if (!this._destroyed) this._drawGroup(group);
   }
 
-  // ── Card update ────────────────────────────────────────────────────────────
+  // ── Strip update ───────────────────────────────────────────────────────────
 
   _updateCard(card, samples) {
-    if (!samples || samples.length === 0) {
-      this._setCardStatus(card, 'unknown');
-      card.lastVal.textContent = '—';
+    card.samples = samples ?? [];
+    card.error   = '';
+    const last = card.samples[card.samples.length - 1];
+    card.rangeEl.hidden = !last;
+    if (!last) {
+      card.num.textContent = '—';
+      card.unit.textContent = card.trendEl.textContent = '';
       return;
     }
 
-    const { ch } = card;
-    card.cardEl.title = '';
-    const last   = samples[samples.length - 1];
-    const unit   = ch.unit;
+    const unit = card.ch.unit;
+    const text = formatWithUnit(last.v, unit);
+    card.num.textContent  = unit && text.endsWith(unit) ? text.slice(0, -unit.length).trim() : text;
+    card.unit.textContent = unit && text.endsWith(unit) ? unit : '';
 
-    // Status
-    const status = channelStatus(last.t);
-    this._setCardStatus(card, status);
+    // Change since ~25% of the series ago
+    const n      = card.samples.length;
+    const refIdx = Math.max(0, Math.floor(n * 0.75));
+    const trend  = formatTrend(last.v, card.samples[refIdx].v, unit);
+    const steps  = n - 1 - refIdx;
+    card.trendEl.textContent = steps > 0
+      ? `${trend.arrow} ${trend.label} over ${_plural(steps, 'reading')}` : '';
 
-    // Age
-    card.ageEl.textContent = formatAge(last.t);
-
-    // Last value
-    card.lastVal.textContent = formatWithUnit(last.v, unit);
-
-    // Trend vs. ~25% of series ago
-    const refIdx  = Math.max(0, Math.floor(samples.length * 0.75));
-    const ref     = samples[refIdx];
-    const trend   = formatTrend(last.v, ref.v, unit);
-    card.trendEl.textContent  = `${trend.arrow} ${trend.label}`;
-    card.trendEl.className    = `dash-trend trend-${trend.direction}`;
-
-    // Stats across all sparkline samples
-    let min = Infinity, max = -Infinity, sum = 0;
-    for (const d of samples) {
-      if (d.v < min) min = d.v;
-      if (d.v > max) max = d.v;
-      sum += d.v;
-    }
-    const mean = sum / samples.length;
+    const [min, max] = d3.extent(card.samples, (d) => d.v);
+    const mean = d3.mean(card.samples, (d) => d.v);
     const dp   = _decimalPlaces(max - min);
-
-    card.minVal.textContent  = formatFixed(min,  dp) + (unit ? ' ' + unit : '');
-    card.meanVal.textContent = formatFixed(mean, dp) + (unit ? ' ' + unit : '');
-    card.maxVal.textContent  = formatFixed(max,  dp) + (unit ? ' ' + unit : '');
-
-    // Sparkline
-    this._drawSparkline(card.sparkWrap, samples, ch.color);
-  }
-
-  _setCardStatus(card, status) {
-    card.statusDot.className    = `dash-status-dot status-${status}`;
-    card.statusText.textContent = STATUS_LABELS[status] ?? 'UNKNOWN';
-    // Drive footer text colour via modifier class
-    card.footer.className = `dash-card-footer is-${status}`;
+    const at   = (v) => `${max > min ? ((v - min) / (max - min)) * 100 : 50}%`;
+    card.lastMark.style.left = at(last.v);
+    card.meanMark.style.left = at(mean);
+    card.minVal.textContent  = formatFixed(min, dp);
+    card.meanVal.textContent = `mean ${formatFixed(mean, dp)}`;
+    card.maxVal.textContent  = formatFixed(max, dp);
+    card.caption.textContent = n === 1 ? 'Last reading' : `Last ${n} readings`;
   }
 
   _setCardError(card, err) {
-    this._setCardStatus(card, 'offline');
-    card.cardEl.title = err.message;
-    card.lastVal.textContent = 'Error';
+    card.samples = [];
+    card.error   = err.message;
+    card.num.textContent = '—';
+    card.unit.textContent = card.trendEl.textContent = '';
+    card.rangeEl.hidden = true;
   }
 
-  // ── Sparkline ──────────────────────────────────────────────────────────────
+  // ── Channel status, time axis and traces ───────────────────────────────────
 
-  _drawSparkline(container, samples, color = SPARK_COLOR) {
+  _drawGroup(group) {
+    const lastOf = (card) => card.samples[card.samples.length - 1];
+    const newest = d3.max(group.cards.map(lastOf).filter(Boolean), (d) => d.t);
+    const failed = group.cards.every((card) => card.error);
+    const status = failed ? 'offline' : newest ? channelStatus(newest) : 'unknown';
+
+    group.dot.className = `dash-status-dot status-${status}`;
+    group.status.textContent = failed ? 'Could not load'
+      : newest ? `${STATUS_LABELS[status]}, last reading ${formatAge(newest)}` : 'No readings';
+
+    // A single old reading draws no trace, so it must not stretch the axis
+    const domain = d3.extent(group.cards
+      .filter((card) => card.samples.length > 1)
+      .flatMap((card) => card.samples), (d) => d.t);
+    const stamp = (t) => (t ? t.toLocaleString(undefined,
+      { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+    group.from.textContent = stamp(domain[0]);
+    group.to.textContent   = stamp(domain[1]);
+
+    group.cards.forEach((card) => {
+      const last = lastOf(card);
+      const own  = last ? channelStatus(last.t) : 'unknown';
+      card.noteEl.textContent = card.error ? `Could not load: ${card.error}`
+        : !last ? 'No readings'
+        : own !== status ? `${STATUS_LABELS[own]}, ${formatAge(last.t)}` : '';
+      this._drawSparkline(card.sparkWrap, card.samples, card.ch.color, domain);
+    });
+  }
+
+  _drawSparkline(container, samples, color, domain) {
     container.innerHTML = '';
     if (samples.length < 2) return;
 
-    const W  = container.clientWidth  || 220;
-    const H  = SPARK_H;
-
-    const svg = d3.select(container)
-      .append('svg')
-      .attr('width',  '100%')
+    const W = 600;   // stretched to the strip; strokes keep their width
+    const H = SPARK_H;
+    const svg = d3.select(container).append('svg')
+      .attr('width', '100%')
       .attr('height', H)
       .attr('viewBox', `0 0 ${W} ${H}`)
       .attr('preserveAspectRatio', 'none');
 
-    const xs = d3.scaleTime()
-      .domain(d3.extent(samples, (d) => d.t))
-      .range([0, W]);
-
+    const xs = d3.scaleTime().domain(domain).range([3, W - 3]);
     const [lo, hi] = d3.extent(samples, (d) => d.v);
     const pad = Math.abs(hi - lo) * 0.1 || 0.5;
-    const ys  = d3.scaleLinear()
-      .domain([lo - pad, hi + pad])
-      .range([H, 0]);
+    const ys  = d3.scaleLinear().domain([lo - pad, hi + pad]).range([H, 0]);
 
-    // Area fill
-    const areaGen = d3.area()
-      .x((d) => xs(d.t))
-      .y0(H)
-      .y1((d) => ys(d.v))
-      .curve(d3.curveCatmullRom.alpha(0.5));
-
-    svg.append('path')
-      .attr('d', areaGen(samples))
-      .attr('fill',    color)
-      .attr('opacity', 0.08);
-
-    // Line
-    const lineGen = d3.line()
+    const line = d3.line()
       .x((d) => xs(d.t))
       .y((d) => ys(d.v))
       .curve(d3.curveCatmullRom.alpha(0.5));
 
-    svg.append('path')
-      .attr('d',            lineGen(samples))
-      .attr('stroke',       color)
-      .attr('stroke-width', 1.5)
-      .attr('fill',         'none');
-
-    // Last-value dot
     const last = samples[samples.length - 1];
-    svg.append('circle')
-      .attr('cx',           xs(last.t))
-      .attr('cy',           ys(last.v))
-      .attr('r',            3)
-      .attr('fill',         color)
-      .attr('stroke',       'var(--bg1)')
-      .attr('stroke-width', 1.5);
+    [[line(samples), 1.5], [`M${xs(last.t)},${ys(last.v)}h0.01`, 6]].forEach(([path, width]) => {
+      svg.append('path')
+        .attr('d', path)
+        .attr('fill', 'none')
+        .attr('stroke', color)
+        .attr('stroke-width', width)
+        .attr('stroke-linecap', 'round')
+        .attr('vector-effect', 'non-scaling-stroke');
+    });
   }
 
   // ── Polling ────────────────────────────────────────────────────────────────
@@ -392,15 +350,6 @@ function _groupByChannel() {
 
 function _plural(n, word) {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
-}
-
-function _statCell(label, value) {
-  const wrap  = div('dash-stat-cell');
-  const lbl   = el('span', { cls: 'dash-stat-label', text: label });
-  const val   = el('span', { cls: 'dash-stat-value', text: value });
-  wrap.appendChild(lbl);
-  wrap.appendChild(val);
-  return { wrap, val };
 }
 
 function _decimalPlaces(range) {

@@ -174,8 +174,10 @@ function savitzkyGolay(samples, { window: w, degree }) {
 
 register('sg', {
   label:       'Savitzky–Golay',
-  description: 'Polynomial least-squares smooth. Preserves peak height and sharpness better than moving average.',
-  color:       '#2dd4bf',
+  info: [
+    'Fits a polynomial to the readings in each Window by least squares and takes its value at the centre. It keeps peak shapes better than a moving average. Degree sets the curve’s flexibility; 2 and 3 give the same result, as do 4 and 5. Near the ends the window shrinks, and the first and last readings stay unchanged. It works best with evenly spaced readings.',
+  ],
+  color:       '#4df0ff',
   dash:        '',
   params: [
     {

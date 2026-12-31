@@ -6,6 +6,19 @@ All notable changes to ThingSpeak Sensor Explorer are documented here.
 
 ## [Unreleased]
 
+### Changed — One Channels screen
+- Connecting channels and choosing fields happen on one screen; the `#fields` route and `ui/FieldsScreen.js` are removed
+- New channels start with all fields ticked
+- Disconnected channels can be reconnected; **Forget** erases a channel with its annotations and saved views
+- **Explore** replaces **Choose fields**, and the screen's **Back to dashboard** button is removed
+
+### Changed — Visual redesign
+- Matte graphite design system with local IBM Plex Sans and Newsreader fonts (`fonts/`)
+- Field selection is a separate `#fields` step (`ui/FieldsScreen.js`)
+- Dashboard shows full-width field strips with a shared time axis per channel and a range scale
+- The Explorer draws raw data in the field's colour; new field and analysis line colours
+- The status bar and mobile menu button appear only in the Explorer
+
 ### Added — Connect screen and multiple channels
 - Channels are added with a Channel ID and optional Read API key; fields are ticked individually
 - Dashboard groups cards by channel and makes one request per channel
@@ -21,6 +34,13 @@ All notable changes to ThingSpeak Sensor Explorer are documented here.
 - The unit appears in the Y axis title instead of on every tick
 - Peak Detector thresholds are a percentage of the data’s range (default prominence 5%)
 - Lines break across gaps longer than 5× the median sample interval
+
+### Analysis panel
+- Added an explanation for each analysis, opened with an ⓘ button
+- Removed Peak Detector’s Min height slider, which duplicated Min prominence
+- Derivative “Per” label rounded to one decimal
+- Annotation list rows centre and highlight the annotation on the chart
+- With raw data off, annotations follow the visible line and raw-value markers are hidden
 
 ### Fixed
 - Ranges over 8,000 entries silently lost older data

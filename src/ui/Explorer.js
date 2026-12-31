@@ -92,6 +92,9 @@ export class Explorer {
     this._samples      = [];      // raw loaded samples
     this._annotations  = [];
     this._channelInfo  = null;
+    this._selectedAnnId = null;
+    this._pendingFocus = null;    // { t, span } to centre once data arrives
+    this._loadedRange  = null;    // { start, end } last requested
     this._loadAbort    = null;    // AbortController of the newest load
     this._cleanups     = [];
 
@@ -282,7 +285,11 @@ export class Explorer {
     const label = this._channelCfg.label;
 
     // Chart engine
+    const fieldColor = connections.get(this._channelId)?.fields
+      .find((f) => f.fieldNo === this._fieldNo)?.color;
+    if (fieldColor) this._container.style.setProperty('--field', fieldColor);
     this._chart = new ChartEngine(this._chartWrap, {
+      color: fieldColor,
       xLabel: 'Time',
       yLabel: label + (unit ? ` (${unit})` : ''),
       unit,
@@ -390,6 +397,7 @@ export class Explorer {
     const apiKey = this._channelCfg.apiKey ?? '';
     this._rangeNoticeEl.textContent = '';
     this._showOverlay('Loading…');
+    if (preset) this._pendingFocus = null;
 
     try {
       if (preset) {
@@ -417,7 +425,7 @@ export class Explorer {
 
       this._samples = samples;
       // Drop old overlays first so they cannot affect the new scales
-      this._chart.clearLayers();
+      this._chart.clearLayers({ keepOrder: true });
       this._chart.setData(samples);
       this._brush.setData(samples);
       this._minMax.setData(samples);
@@ -426,6 +434,12 @@ export class Explorer {
 
       // Re-run all active analysis layers on new data
       this._runActiveAnalysis();
+
+      this._loadedRange = { start: start ?? samples[0]?.t ?? ALL_START, end: end ?? new Date() };
+      if (this._pendingFocus) {
+        this._centreOn(this._pendingFocus.t, this._pendingFocus.span);
+        this._pendingFocus = null;
+      }
 
       this._showOverlay(samples.length ? '' : 'No data in this range.');
       if (samples.truncated) {
@@ -473,7 +487,7 @@ export class Explorer {
       const overlay = run(id, this._samples, params);
       const mod     = listModules().find((m) => m.id === id);
       this._chart.setLayer(id, overlay, {
-        color: mod?.color ?? '#f5a623',
+        color: mod?.color ?? '#ffffff',
         dash:  mod?.dash  ?? '',
         label: mod?.label ?? id,
         axis:    mod?.axis    ?? 'left',
@@ -504,7 +518,7 @@ export class Explorer {
     for (const [id, overlay] of Object.entries(results)) {
       const mod = modules.find((m) => m.id === id);
       this._chart.setLayer(id, overlay, {
-        color: mod?.color ?? '#f5a623',
+        color: mod?.color ?? '#ffffff',
         dash:  mod?.dash  ?? '',
         label: mod?.label ?? id,
         axis:    mod?.axis    ?? 'left',
@@ -552,10 +566,52 @@ export class Explorer {
   }
 
   _deleteAnnotation(id) {
+    if (id === this._selectedAnnId) this._selectedAnnId = null;
     this._annotations = this._annotations.filter((a) => a.id !== id);
     this._annRenderer.setAnnotations(this._annotations);
     this._renderAnnotationList();
     this._autosaveAnnotations();
+  }
+
+  /** Highlight an annotation and centre the chart on it. */
+  _focusAnnotation(ann) {
+    const t = new Date(ann.t);
+    if (isNaN(t)) return;
+
+    this._selectedAnnId = ann.id;
+    this._annRenderer.setSelected(ann.id);
+    this._renderAnnotationList();
+    this._closePanel();   // on phones the panel covers the chart
+
+    // Keep the zoom level; from the full view, zoom to a tenth of it
+    const first = this._samples[0]?.t;
+    const last  = this._samples[this._samples.length - 1]?.t;
+    const full  = first && last ? last - first : 0;
+    const scale = this._chart.getXScale();
+    const shown = scale ? scale.domain()[1] - scale.domain()[0] : full;
+    const span  = shown >= full * 0.95 ? full / 10 : shown;
+
+    const range = this._loadedRange;
+    if (full && range && t >= range.start && t <= range.end) {
+      this._centreOn(t, span);
+      return;
+    }
+
+    // Outside the loaded dates: load a range of the same length around it
+    const length = range ? range.end - range.start : 30 * 86_400_000;
+    this._pendingFocus = { t, span: span || length / 10 };
+    this._rangePicker.setCustomRange(
+      new Date(t.getTime() - length / 2),
+      new Date(t.getTime() + length / 2)
+    );
+  }
+
+  _centreOn(t, span) {
+    if (!(span > 0)) return;
+    this._chart.setXDomain([
+      new Date(t.getTime() - span / 2),
+      new Date(t.getTime() + span / 2),
+    ]);
   }
 
   _renderAnnotationList() {
@@ -576,16 +632,26 @@ export class Explorer {
         cls:   'ann-list-dot',
         style: { background: ann.color },
       });
-      const info = div('ann-list-info');
+      // A button, so the row can be chosen from the keyboard too
+      const info = el('button', { cls: 'ann-list-info', attrs: { type: 'button' } });
       info.appendChild(el('span', { cls: 'ann-list-label', text: ann.label }));
       info.appendChild(el('span', {
         cls:  'ann-list-cat',
         text: ann.category,
       }));
 
+      if (ann.id === this._selectedAnnId) {
+        row.classList.add('selected');
+        info.setAttribute('aria-current', 'true');
+      }
+      this._cleanups.push(listen(row, 'click', () => this._focusAnnotation(ann)));
+
       const editBtn = btn('Edit', { cls: 'pibtn' });
       this._cleanups.push(
-        listen(editBtn, 'click', () => this._annEditor.open({ ...ann }))
+        listen(editBtn, 'click', (ev) => {
+          ev.stopPropagation();   // Edit does not move the chart
+          this._annEditor.open({ ...ann });
+        })
       );
 
       row.appendChild(dot);
@@ -691,6 +757,9 @@ export class Explorer {
     ));
     this._analysisPanel.setRawDataVisible(true);
     this._chart.clearLayers();
+    this._selectedAnnId = null;
+    this._annRenderer.setSelected(null);
+    this._renderAnnotationList();
     this._chart.setDataVisible(true);
     this._tooltip.setLayers({});
     this._mmCheck.checked = false;

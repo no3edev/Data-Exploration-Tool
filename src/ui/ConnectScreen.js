@@ -1,7 +1,8 @@
 /**
- * ConnectScreen.js — Connect ThingSpeak channels and choose fields
+ * ConnectScreen.js — Channels and their fields
  *
- * A view over the connection store: every change is written to the store
+ * Connect, disconnect, reconnect and forget channels, and choose which of
+ * their fields the dashboard shows. A view over the connection store: every change is written to the store
  * at once, and the store decides what is saved on the device.
  *
  * Usage:
@@ -10,6 +11,7 @@
  */
 
 import { connections } from '../data/connections.js';
+import { deleteSessions } from '../data/session.js';
 import { el }          from '../utils/dom.js';
 import { formatWithUnit } from '../utils/format.js';
 
@@ -20,6 +22,8 @@ export class ConnectScreen {
    * @param {object} [opts.store]  ConnectionStore (replaceable for testing)
    */
   constructor(root, { store = connections } = {}) {
+    this._expanded   = new Set();   // channel IDs showing their fields
+    this._forgetting = null;        // channel ID awaiting confirmation
     this._root     = root;
     this._store    = store;
     this._requests = new Set();   // { channelId, controller }
@@ -27,7 +31,6 @@ export class ConnectScreen {
 
     this._build();
     this._render();
-    this._refreshSaved();
   }
 
   destroy() {
@@ -53,7 +56,7 @@ export class ConnectScreen {
     this._formError = el('p', { cls: 'connect-error', attrs: { role: 'alert' } });
 
     this._form = el('form', {
-      cls: 'connect-card connect-form',
+      cls: 'connect-form',
       children: [
         el('label', { cls: 'connect-label', attrs: { for: 'connect-id' }, text: 'Channel ID' }),
         this._idInput,
@@ -88,8 +91,16 @@ export class ConnectScreen {
     this._openBtn = el('button', { cls: 'tbtn connect-primary', attrs: { type: 'button' } });
     this._openBtn.addEventListener('click', () => { location.hash = '#dashboard'; });
 
-    const footer = el('div', {
-      cls: 'connect-footer',
+    this._emptyEl = el('p', { cls: 'screen-lead', text: 'No channels connected yet.' });
+
+    this._previousEl = el('div', { cls: 'connect-list' });
+    this._previousSection = el('div', {
+      cls: 'connect-previous',
+      children: [el('h2', { cls: 'connect-name', text: 'Previously connected' }), this._previousEl],
+    });
+
+    const remember = el('div', {
+      cls: 'connect-remember-block',
       children: [
         el('label', {
           cls: 'connect-remember',
@@ -98,21 +109,26 @@ export class ConnectScreen {
           })],
         }),
         this._rememberError,
-        this._openBtn,
       ],
     });
 
+    const footer = el('div', { cls: 'screen-actions is-pinned', children: [this._openBtn] });
+
     this._root.textContent = '';
     this._root.appendChild(el('div', {
-      cls: 'connect-scroll',
+      cls: 'screen-scroll',
       children: [el('div', {
-        cls: 'connect-inner',
+        cls: 'screen',
         children: [
-          el('h1', { cls: 'dash-title', text: 'Connect your channels' }),
-          el('p', { cls: 'dash-subtitle', text: 'Then tick the fields to show on the dashboard.' }),
-          this._listEl,
-          this._addBtn,
-          this._form,
+          el('h1', { cls: 'screen-title', text: 'Channels' }),
+          el('p', { cls: 'screen-lead', text: 'Add a ThingSpeak channel by its ID. Use Fields to choose what the dashboard shows.' }),
+          el('div', {
+            cls: 'connect-layout',
+            children: [
+              el('div', { children: [this._form, this._addBtn, remember] }),
+              el('div', { children: [this._emptyEl, this._listEl, this._previousSection] }),
+            ],
+          }),
           footer,
         ],
       })],
@@ -123,68 +139,150 @@ export class ConnectScreen {
 
   _render() {
     const channels = this._store.list();
+    const previous = this._store.listPrevious();
     const showForm = this._formOpen || channels.length === 0;
 
     this._listEl.textContent = '';
     channels.forEach((c) => this._listEl.appendChild(this._channelCard(c)));
+    this._previousEl.textContent = '';
+    previous.forEach((c) => this._previousEl.appendChild(this._previousCard(c)));
+    this._previousSection.hidden = previous.length === 0;
 
-    this._form.hidden   = !showForm;
-    this._addBtn.hidden = showForm;
+    this._form.hidden    = !showForm;
+    this._addBtn.hidden  = showForm;
+    this._emptyEl.hidden = channels.length > 0;
     this._updateOpenButton();
   }
 
-  _channelCard(channel) {
-    const remove = el('button', { cls: 'tbtn', attrs: { type: 'button' }, text: 'Disconnect' });
-    remove.addEventListener('click', () => {
-      this._requests.forEach((r) => {
-        if (r.channelId === channel.channelId) r.controller.abort();
-      });
-      this._store.remove(channel.channelId);
-      this._render();
-    });
+  _updateOpenButton() {
+    const n = this._store.getFields().length;
+    this._openBtn.disabled    = n === 0;
+    this._openBtn.textContent = n === 0 ? 'Explore' : `Explore (${n} field${n === 1 ? '' : 's'})`;
+  }
 
-    const head = el('div', {
-      cls: 'connect-card-head',
-      children: [
-        el('div', {
-          children: [
-            el('h2', { cls: 'connect-name', text: channel.name }),
-            el('p', { cls: 'dash-subtitle',
-              text: `Channel ${channel.channelId} · ${channel.apiKey ? 'with Read key' : 'public'}` }),
-          ],
-        }),
-        remove,
-      ],
-    });
+  _button(text, onClick) {
+    const button = el('button', { cls: 'tbtn', attrs: { type: 'button' }, text });
+    button.addEventListener('click', onClick);
+    return button;
+  }
 
+  _card(channel, buttons, children = []) {
+    const count = channel.fields.length;
     return el('section', {
       cls: 'connect-card',
       dataset: { channel: channel.channelId },
-      children: [head, ...channel.fields.map((f) => this._fieldRow(channel, f))],
+      children: [
+        el('div', {
+          cls: 'connect-card-head',
+          children: [
+            el('div', {
+              children: [
+                el('h2', { cls: 'connect-name', text: channel.name }),
+                el('p', { cls: 'screen-lead',
+                  text: `Channel ${channel.channelId}, ${channel.apiKey ? 'with Read key' : 'public'}, ${count} field${count === 1 ? '' : 's'}` }),
+              ],
+            }),
+            el('div', { cls: 'connect-card-actions', children: buttons }),
+          ],
+        }),
+        ...children,
+      ],
     });
   }
 
-  _fieldRow(channel, field) {
+  _channelCard(channel) {
+    const id = channel.channelId;
+    const label = () => {
+      const n = this._store.get(id).fields.filter((f) => f.selected).length;
+      return `Fields (${n} of ${channel.fields.length})`;
+    };
+
+    const rows = el('div', { children: channel.fields.map((f) => this._fieldRow(channel, f, () => {
+      toggle.textContent = label();
+      this._updateOpenButton();
+    })) });
+    rows.hidden = !this._expanded.has(id);
+
+    const toggle = this._button(label(), () => {
+      rows.hidden = !rows.hidden;
+      toggle.setAttribute('aria-expanded', String(!rows.hidden));
+      if (rows.hidden) {
+        this._expanded.delete(id);
+      } else {
+        this._expanded.add(id);
+        this._refreshLatest(id);
+      }
+    });
+    toggle.setAttribute('aria-expanded', String(!rows.hidden));
+
+    const disconnect = this._button('Disconnect', () => {
+      this._abortRequests(id);
+      this._expanded.delete(id);
+      this._store.disconnect(id);
+      this._render();
+    });
+
+    return this._card(channel, [toggle, disconnect], [rows]);
+  }
+
+  _previousCard(channel) {
+    const id = channel.channelId;
+
+    if (this._forgetting === id) {
+      const confirm = this._button('Forget', () => {
+        this._abortRequests(id);
+        this._forgetting = null;
+        this._store.forget(id);
+        deleteSessions(id);
+        this._render();
+      });
+      const cancel = this._button('Cancel', () => {
+        this._forgetting = null;
+        this._render();
+      });
+      return this._card(channel, [confirm, cancel], [el('p', { cls: 'connect-error', attrs: { role: 'alert' },
+        text: 'Forget this channel? Its key, field choices, annotations and saved views will be erased.' })]);
+    }
+
+    const error = el('p', { cls: 'connect-error', attrs: { role: 'alert' } });
+    const reconnect = this._button('Reconnect', async () => {
+      const request = { channelId: id, controller: new AbortController() };
+      this._requests.add(request);
+      reconnect.disabled    = true;
+      reconnect.textContent = 'Connecting…';
+      error.textContent     = '';
+      try {
+        await this._store.reconnect(id, { signal: request.controller.signal });
+        this._render();
+      } catch (err) {
+        if (err.name !== 'AbortError') error.textContent = err.message;
+        reconnect.disabled    = false;
+        reconnect.textContent = 'Reconnect';
+      } finally {
+        this._requests.delete(request);
+      }
+    });
+    const forget = this._button('Forget', () => {
+      this._forgetting = id;
+      this._render();
+    });
+
+    return this._card(channel, [reconnect, forget], [error]);
+  }
+
+  _fieldRow(channel, field, onToggle) {
     const box = el('input', { attrs: { type: 'checkbox' } });
     box.checked = field.selected;
-    box.addEventListener('change', () => {
-      this._store.setSelected(channel.channelId, field.fieldNo, box.checked);
-      this._updateOpenButton();
-    });
 
     const unit = el('input', {
       cls: 'connect-input connect-unit',
       attrs: { type: 'text', placeholder: 'unit', 'aria-label': `Unit for ${field.label}` },
     });
     unit.value = field.unit;
-    const latest = el('span', { cls: 'connect-latest', text: _latestText(field, field.unit) });
-    unit.addEventListener('change', () => {
-      this._store.setUnit(channel.channelId, field.fieldNo, unit.value);
-      latest.textContent = _latestText(field, unit.value.trim());
-    });
 
-    return el('div', {
+    const row = el('div', {
       cls: 'connect-field',
+      dataset: { field: field.fieldNo },
       children: [
         el('label', {
           cls: 'connect-field-name',
@@ -195,20 +293,59 @@ export class ConnectScreen {
           ],
         }),
         unit,
-        latest,
+        el('div', { cls: 'field-latest', children: [
+          el('span', { cls: 'field-value' }),
+          el('span', { cls: 'field-date' }),
+        ] }),
       ],
     });
-  }
+    row.classList.toggle('selected', field.selected);
+    _showLatest(row, field, field.unit);
 
-  _updateOpenButton() {
-    const n = this._store.getFields().length;
-    this._openBtn.disabled    = n === 0;
-    this._openBtn.textContent = n === 0
-      ? 'Open dashboard'
-      : `Open dashboard (${n} field${n === 1 ? '' : 's'})`;
+    box.addEventListener('change', () => {
+      this._store.setSelected(channel.channelId, field.fieldNo, box.checked);
+      row.classList.toggle('selected', box.checked);
+      onToggle();
+    });
+    unit.addEventListener('change', () => {
+      this._store.setUnit(channel.channelId, field.fieldNo, unit.value);
+      _showLatest(row, field, unit.value.trim());
+    });
+    // The rest of the row ticks the box too; the label and inputs act on their own
+    row.addEventListener('click', (e) => {
+      if (!e.target.closest('input, label')) box.click();
+    });
+
+    return row;
   }
 
   // ── Requests ───────────────────────────────────────────────────────────────
+
+  _abortRequests(channelId) {
+    this._requests.forEach((r) => {
+      if (r.channelId === channelId) r.controller.abort();
+    });
+  }
+
+  /** Saved channels carry no latest readings: fetch them when first shown. */
+  async _refreshLatest(channelId) {
+    const channel = this._store.get(channelId);
+    if (!channel?.fields.some((f) => f.latest === undefined)) return;
+    if ([...this._requests].some((r) => r.channelId === channelId)) return;
+
+    const request = { channelId, controller: new AbortController() };
+    this._requests.add(request);
+    try {
+      await this._store.add(channelId, channel.apiKey, { signal: request.controller.signal });
+      this._render();
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      this._listEl.querySelector(`[data-channel="${channelId}"]`)
+        ?.appendChild(el('p', { cls: 'connect-error', text: `Could not refresh: ${err.message}` }));
+    } finally {
+      this._requests.delete(request);
+    }
+  }
 
   async _connect() {
     const request = { channelId: Number(this._idInput.value), controller: new AbortController() };
@@ -232,34 +369,17 @@ export class ConnectScreen {
       this._submitBtn.textContent = 'Connect';
     }
   }
-
-  /** Saved channels carry no latest readings: fetch them again. */
-  _refreshSaved() {
-    this._store.list()
-      .filter((c) => c.fields.some((f) => f.latest === undefined))
-      .forEach(async (c) => {
-        const request = { channelId: c.channelId, controller: new AbortController() };
-        this._requests.add(request);
-        try {
-          await this._store.add(c.channelId, c.apiKey, { signal: request.controller.signal });
-          this._render();
-        } catch (err) {
-          if (err.name === 'AbortError') return;
-          this._listEl.querySelector(`[data-channel="${c.channelId}"]`)
-            ?.appendChild(el('p', { cls: 'connect-error', text: `Could not refresh: ${err.message}` }));
-        } finally {
-          this._requests.delete(request);
-        }
-      });
-  }
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-function _latestText(field, unit) {
-  if (field.latest === undefined) return '…';
-  if (field.latest === null)      return 'no recent value';
-  const date = field.latest.t.toLocaleDateString(undefined,
-    { day: 'numeric', month: 'short', year: 'numeric' });
-  return `${formatWithUnit(field.latest.v, unit)} · ${date}`;
+/** Write a field's latest reading and its date into its row. */
+function _showLatest(row, field, unit) {
+  const value = row.querySelector('.field-value');
+  const date  = row.querySelector('.field-date');
+  value.textContent = field.latest === undefined ? '…'
+    : field.latest === null ? 'no recent value' : formatWithUnit(field.latest.v, unit);
+  date.textContent = field.latest
+    ? field.latest.t.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+    : '';
 }

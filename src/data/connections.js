@@ -2,7 +2,8 @@
  * connections.js — The ThingSpeak channels the user has connected
  *
  * Holds each channel's ID, Read API key, field list and which fields are
- * ticked. Draws nothing.
+ * ticked. A disconnected channel is kept, with its key, ticks and units,
+ * until it is forgotten. Draws nothing.
  *
  * Keys live in memory only, unless setRemember(true) is called, which
  * saves the connections to localStorage on this device. Keys are never
@@ -12,7 +13,9 @@
  *   await connections.add('3402648', '');          // public channel
  *   connections.setSelected(3402648, 1, true);
  *   connections.getFields();                       // ticked fields only
- *   connections.remove(3402648);
+ *   connections.disconnect(3402648);               // kept as a past channel
+ *   await connections.reconnect(3402648);
+ *   connections.forget(3402648);                   // erased
  */
 
 import { getChannelInfo } from './thingspeak.js';
@@ -21,8 +24,14 @@ import { dataCache }      from './cache.js';
 const STORAGE_KEY = 'ts-connections:v1';
 
 const PALETTE = [
-  '#4f8ef7', '#34d399', '#fbbf24', '#f472b6',
-  '#a78bfa', '#fb923c', '#22d3ee', '#f87171',
+  '#5aa2ff', '#3ddc97', '#ffc93c', '#ff6fae',
+  '#b08cff', '#ff8f45', '#2fd6e0', '#ff6b6b',
+];
+
+// Earlier palettes, in the same order: saved copies are moved to the current colours
+const OLD_PALETTES = [
+  ['#4f8ef7', '#34d399', '#fbbf24', '#f472b6', '#a78bfa', '#fb923c', '#22d3ee', '#f87171'],
+  ['#8fb0d6', '#93bf9e', '#d4b26a', '#cf93a6', '#ab9fd0', '#d69470', '#77bdba', '#d4837a'],
 ];
 
 const MAX_UNIT_LENGTH = 8;   // longer bracketed text is treated as part of the name
@@ -63,8 +72,9 @@ export class ConnectionStore {
   // ── Channels ───────────────────────────────────────────────────────────────
 
   /**
-   * Check a channel with ThingSpeak and add it. Adding a connected channel
-   * again updates its key and field names, keeping ticks and units.
+   * Check a channel with ThingSpeak and add it. A new field starts ticked.
+   * Adding a known channel again, connected or not, connects it and updates
+   * its key and field names, keeping ticks and units.
    * @param {number|string} channelId
    * @param {string}        [apiKey]
    * @param {{signal?: AbortSignal}} [opts]
@@ -94,7 +104,7 @@ export class ConnectionStore {
         ...splitUnit(name),
         ...(old && { unit: old.unit }),
         color:    old?.color ?? PALETTE[colourNo++ % PALETTE.length],
-        selected: old?.selected ?? false,
+        selected: old?.selected ?? true,
         latest:   info.latest?.[fieldKey] ?? null,
       };
     });
@@ -105,22 +115,50 @@ export class ConnectionStore {
     return this.get(id);
   }
 
-  /** Disconnect a channel: forget its key and its cached readings. */
-  remove(channelId) {
+  /** Disconnect a channel: hide it and drop its cached readings. */
+  disconnect(channelId) {
+    const channel = this._channels.get(Number(channelId));
+    if (!channel || channel.disconnected) return;
+    channel.disconnected = true;
+    channel.fields.forEach((f) => { delete f.latest; });
+    this._cache.invalidate(channel.channelId);
+    this._save();
+  }
+
+  /**
+   * Connect a past channel again with its saved key.
+   * @param {number|string} channelId
+   * @param {{signal?: AbortSignal}} [opts]
+   * @returns {Promise<object>} The connection
+   * @throws  if the channel is unknown, or ThingSpeak refuses the request
+   */
+  async reconnect(channelId, opts = {}) {
+    const channel = this._channels.get(Number(channelId));
+    if (!channel) throw new Error('This channel is no longer saved.');
+    return this.add(channel.channelId, channel.apiKey, opts);
+  }
+
+  /** Erase a channel: its key, field choices and cached readings. */
+  forget(channelId) {
     if (!this._channels.delete(Number(channelId))) return;
     this._cache.invalidate(Number(channelId));
     this._save();
   }
 
-  /** @returns {object|null} A copy of one connection */
+  /** @returns {object|null} A copy of one connected channel */
   get(channelId) {
     const channel = this._channels.get(Number(channelId));
-    return channel ? structuredClone(channel) : null;
+    return channel && !channel.disconnected ? structuredClone(channel) : null;
   }
 
-  /** @returns {object[]} Copies of all connections, in the order added */
+  /** @returns {object[]} Copies of the connected channels, in the order added */
   list() {
-    return structuredClone([...this._channels.values()]);
+    return structuredClone(this._connected());
+  }
+
+  /** @returns {object[]} Copies of the disconnected channels */
+  listPrevious() {
+    return structuredClone([...this._channels.values()].filter((c) => c.disconnected));
   }
 
   // ── Fields ─────────────────────────────────────────────────────────────────
@@ -134,12 +172,12 @@ export class ConnectionStore {
   }
 
   /**
-   * The ticked fields of all channels, grouped by channel order. Each entry
+   * The ticked fields of the connected channels, grouped by channel order. Each entry
    * has the same keys as an entry of CHANNELS in config.js, plus
    * channelName and color.
    */
   getFields() {
-    return [...this._channels.values()].flatMap((c) =>
+    return this._connected().flatMap((c) =>
       c.fields.filter((f) => f.selected).map((f) => ({
         id:          c.channelId,
         apiKey:      c.apiKey,
@@ -173,6 +211,10 @@ export class ConnectionStore {
 
   // ── Private ────────────────────────────────────────────────────────────────
 
+  _connected() {
+    return [...this._channels.values()].filter((c) => !c.disconnected);
+  }
+
   _update(channelId, fieldNo, changes) {
     const field = this._channels.get(Number(channelId))
       ?.fields.find((f) => f.fieldNo === Number(fieldNo));
@@ -203,6 +245,12 @@ export class ConnectionStore {
       if (!Array.isArray(saved)) return;
       for (const c of saved) {
         if (!Number.isInteger(c?.channelId) || !Array.isArray(c.fields)) continue;
+        for (const f of c.fields) {
+          for (const old of OLD_PALETTES) {
+            const i = old.indexOf(f.color);
+            if (i >= 0) f.color = PALETTE[i];
+          }
+        }
         this._channels.set(c.channelId, c);
       }
       this._remember = true;

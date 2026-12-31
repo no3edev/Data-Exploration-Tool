@@ -60,8 +60,10 @@ function gaussian(samples, { sigma }) {
 
 register('gaussian', {
   label:       'Gaussian smooth',
-  description: 'Weighted average using a Gaussian bell curve. Gentler than a moving average — preserves peaks better.',
-  color:       '#3ecf8e',
+  info: [
+    'A weighted average in which nearer readings count more, following a bell curve. Sigma sets the curve’s width in readings; neighbours up to about 3 × Sigma away are included. Weights are rebalanced near the start and end.',
+  ],
+  color:       '#c6f24e',
   dash:        '',
   params: [
     {

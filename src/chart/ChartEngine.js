@@ -34,9 +34,9 @@ import { axisTimeFormatter, formatFixed } from '../utils/format.js';
 const MARGIN = { top: 32, right: 28, bottom: 52, left: 64 };
 
 // Colour of the primary data series
-const PRIMARY_COLOR  = '#4f8ef7';
+const PRIMARY_COLOR  = '#5aa2ff';
 const PRIMARY_AREA_OPACITY = 0.08;
-const PRIMARY_FADED_OPACITY = 0.5;   // raw series while any overlay is shown
+const PRIMARY_FADED_OPACITY = 0.75;   // raw series while any overlay is shown
 
 const MARKER_SIZE = 70;              // d3.symbol area, px²
 
@@ -52,6 +52,7 @@ export class ChartEngine {
    * @param {function}    [opts.onZoom]     Called with { xs, ys, xDomain, yDomain }
    */
   constructor(containerEl, opts = {}) {
+    this.color = opts.color ?? PRIMARY_COLOR;
     this._container = containerEl;
     this._opts      = {
       xLabel: 'Time',
@@ -70,6 +71,8 @@ export class ChartEngine {
     // Named overlay layers:
     // Map<id, { samples, color, dash, label, axis, markers }>
     this._layers    = new Map();
+    this._order     = [];          // layer ids, the last switched on at the end
+    this._renderListeners = new Set();
 
     // Current D3 zoom transforms (X and Y tracked independently)
     this._ztX       = d3.zoomIdentity;
@@ -109,6 +112,33 @@ export class ChartEngine {
    *
    * @param {boolean} visible
    */
+  /**
+   * Call `fn` after every redraw, for overlays drawn by other modules.
+   * @returns {function} unsubscribe
+   */
+  onRender(fn) {
+    this._renderListeners.add(fn);
+    return () => this._renderListeners.delete(fn);
+  }
+
+  /** @returns {boolean} whether the raw series is shown */
+  isDataVisible() { return this._dataVisible; }
+
+  /**
+   * The line that overlays such as annotations should sit on: the raw
+   * series, or when that is hidden the overlay line switched on last.
+   * @returns {{ samples: Array, yScale: function }|null} null if no line is shown
+   */
+  getAnchorSeries() {
+    if (!this._ys) return null;
+    if (this._dataVisible) return { samples: this._samples, yScale: this._ys };
+    const id = [...this._order].reverse().find((key) => {
+      const layer = this._layers.get(key);
+      return layer && !layer.markers && layer.samples.length > 0;
+    });
+    return id ? { samples: this._layers.get(id).samples, yScale: this.getLayerYScale(id) } : null;
+  }
+
   setDataVisible(visible) {
     this._dataVisible = Boolean(visible);
     this._renderRaf();
@@ -130,12 +160,13 @@ export class ChartEngine {
   setLayer(id, samples, style = {}) {
     this._layers.set(id, {
       samples: Array.isArray(samples) ? samples : [],
-      color:   style.color ?? '#f5a623',
+      color:   style.color ?? '#ffffff',
       dash:    style.dash  ?? '',
       label:   style.label ?? id,
       axis:    style.axis,
       markers: Boolean(style.markers),
     });
+    if (!this._order.includes(id)) this._order.push(id);
     if (style.axis) this._refit();
     this._renderRaf();
   }
@@ -147,6 +178,7 @@ export class ChartEngine {
   removeLayer(id) {
     const layer = this._layers.get(id);
     this._layers.delete(id);
+    this._order = this._order.filter((key) => key !== id);
     // Remove its <g> from the SVG immediately
     this._gLayers.select(`#layer-${CSS.escape(id)}`).remove();
     if (layer?.axis) this._refit();
@@ -156,7 +188,8 @@ export class ChartEngine {
   /**
    * Remove all overlay layers.
    */
-  clearLayers() {
+  clearLayers({ keepOrder = false } = {}) {
+    if (!keepOrder) this._order = [];   // kept when only the data is changing
     this._layers.clear();
     this._gLayers.selectAll('g').remove();
     this._renderRaf();
@@ -547,6 +580,7 @@ export class ChartEngine {
     this._drawArea(iW, iH);
     this._drawLayers(iW);
     this._drawRightAxis(iW, iH);
+    this._renderListeners.forEach((fn) => fn());
   }
 
   // ── Grid ───────────────────────────────────────────────────────────────────
@@ -554,7 +588,7 @@ export class ChartEngine {
   _drawGrid(iW, iH) {
     this._gGrid.selectAll('*').remove();
 
-    const xTicks = this._xs.ticks(10);
+    const xTicks = this._xs.ticks(iW < 800 ? Math.max(2, Math.floor(iW / 100)) : 10);
     const yTicks = this._ys.ticks(8);
 
     // Vertical grid lines
@@ -592,7 +626,7 @@ export class ChartEngine {
     // X ticks
     const xDomain  = this._xs.domain();
     const xFmt     = axisTimeFormatter(xDomain[0], xDomain[1]);
-    const xTicks   = this._xs.ticks(8);
+    const xTicks   = this._xs.ticks(Math.max(2, Math.min(8, Math.floor(iW / 100))));
 
     xTicks.forEach((t) => {
       const x = this._xs(t);
@@ -608,7 +642,7 @@ export class ChartEngine {
     this._gAxes.append('text').attr('class', 'alabel axis-label')
       .attr('x', iW / 2).attr('y', iH + 42)
       .attr('text-anchor', 'middle')
-      .attr('fill', '#9aa3b8')
+      .attr('fill', '#9a9f9c')
       .text(this._opts.xLabel);
 
     // Y ticks
@@ -628,7 +662,7 @@ export class ChartEngine {
     this._gAxes.append('text').attr('class', 'alabel axis-label')
       .attr('transform', `rotate(-90) translate(${-iH / 2}, -54)`)
       .attr('text-anchor', 'middle')
-      .attr('fill', '#9aa3b8')
+      .attr('fill', '#9a9f9c')
       .text(_axisTitle(this._opts.yLabel, this._opts.unit));
   }
 
@@ -661,7 +695,7 @@ export class ChartEngine {
       this._gArea.append('path')
         .attr('class', 'curve-area')
         .attr('d', areaD)
-        .attr('fill', PRIMARY_COLOR)
+        .attr('fill', this.color)
         .attr('opacity', PRIMARY_AREA_OPACITY);
     }
 
@@ -677,7 +711,7 @@ export class ChartEngine {
       this._gRaw.append('path')
         .attr('class', 'curve-path primary-line')
         .attr('d', lineD)
-        .attr('stroke', PRIMARY_COLOR)
+        .attr('stroke', this.color)
         .attr('stroke-width', 2)
         .attr('fill', 'none')
         .attr('stroke-linecap', 'round');
@@ -753,6 +787,8 @@ export class ChartEngine {
       const defined = (d) => isFinite(xs(d.t)) && isFinite(ys(d.v));
 
       if (layer.markers) {
+        // Markers sit on raw values: without the raw line they would float
+        if (!this._dataVisible) continue;
         const [t0, t1] = xs.domain();
         const triangle = d3.symbol(d3.symbolTriangle, MARKER_SIZE)();
         gSel.selectAll('path')
@@ -794,8 +830,9 @@ export class ChartEngine {
    * the plot edge so the chart margins do not change.
    */
   _drawRightAxis(iW, iH) {
-    const entry = [...this._layers]
-      .filter(([, l]) => l.axis === 'right' && l.samples.length)
+    const entry = this._order
+      .map((key) => [key, this._layers.get(key)])
+      .filter(([, l]) => l && l.axis === 'right' && l.samples.length)
       .pop();
     if (!entry) return;
 

@@ -26,7 +26,7 @@ import { breakAtGaps }    from '../utils/series.js';
 
 const HEIGHT  = 64;   // total SVG height
 const MARGIN  = { top: 8, right: 28, bottom: 20, left: 64 };
-const PRIMARY = '#4f8ef7';
+const PRIMARY = '#5aa2ff';
 
 export class Brush {
   /**
@@ -169,7 +169,7 @@ export class Brush {
     if (areaD) {
       this._gPath.append('path')
         .attr('d', areaD)
-        .attr('fill', PRIMARY)
+        .attr('fill', this._chart.color)
         .attr('opacity', 0.12);
     }
 
@@ -184,7 +184,7 @@ export class Brush {
     if (lineD) {
       this._gPath.append('path')
         .attr('d', lineD)
-        .attr('stroke', PRIMARY)
+        .attr('stroke', this._chart.color)
         .attr('stroke-width', 1)
         .attr('stroke-linecap', 'round')
         .attr('fill', 'none')
@@ -270,15 +270,15 @@ export class Brush {
   _styleBrush() {
     // Selection rectangle
     this._gBrush.select('.selection')
-      .attr('fill',           '#4f8ef7')
+      .attr('fill',           '#e9e6df')
       .attr('fill-opacity',   0.15)
-      .attr('stroke',         '#4f8ef7')
+      .attr('stroke',         '#e9e6df')
       .attr('stroke-width',   1)
       .attr('stroke-opacity', 0.6);
 
     // Handles (left / right resize grips)
     this._gBrush.selectAll('.handle')
-      .attr('fill',    '#4f8ef7')
+      .attr('fill',    '#e9e6df')
       .attr('opacity', 0.7);
 
     // Overlay (the transparent background that captures events)
@@ -287,12 +287,12 @@ export class Brush {
   }
 
   _styleAxis() {
-    this._gAxis.select('.domain').attr('stroke', '#3a4258');
-    this._gAxis.selectAll('.tick line').attr('stroke', '#3a4258');
+    this._gAxis.select('.domain').attr('stroke', 'var(--border2)');
+    this._gAxis.selectAll('.tick line').attr('stroke', 'var(--border2)');
     this._gAxis.selectAll('.tick text')
-      .attr('fill',      '#5a6278')
+      .attr('fill',      'var(--text2)')
       .attr('font-size', '10px')
-      .attr('font-family', 'system-ui, sans-serif');
+      .attr('font-family', "'IBM Plex Sans', system-ui, sans-serif");
   }
 
   // ── Dimensions ─────────────────────────────────────────────────────────────
