@@ -1,4 +1,5 @@
 docs/
+.vite/
 
 # Local history for Visual Studio Code
 .history/
