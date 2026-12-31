@@ -47,8 +47,6 @@ You can:
 
 Only selected fields will appear on the dashboard.
 
-![Choose data fields](docs/images/fields.png)
-
 ### 3. Explore your dashboard
 
 The dashboard provides an overview of all selected sensor fields, grouped by channel.
