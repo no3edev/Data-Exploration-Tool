@@ -15,6 +15,7 @@ Designed for environmental monitoring, weather stations, air quality measurement
 ## Features
 
 - **Multiple channels** — connect and explore data from several ThingSpeak channels in one workspace.
+- **Simple channel management** — connect channels, choose fields, and disconnect or reconnect from a single screen.
 - **Sensor dashboard** — monitor selected fields with live values, trend indicators, historical summaries and connection status.
 - **Historical data exploration** — navigate through hours, days, weeks or any custom date and time range.
 - **Signal processing** — apply different smoothing and analysis algorithms with adjustable parameters.
@@ -31,21 +32,22 @@ Open the application and enter your ThingSpeak Channel ID.
 
 For private channels, also enter the channel's **Read API Key**. Public channels do not require an API key.
 
-You can connect multiple channels and give each one a descriptive name.
+You can connect multiple channels. All fields of a new channel are selected automatically, so you can go straight to the dashboard.
 
-![Connect channels](docs/images/connect.png)
+Tick **Remember on this device** to open directly on your dashboard next time.
 
-### 2. Choose data fields
+![Channels](docs/images/connect.png)
 
-After connecting a channel, select the fields you want to display on the dashboard.
+### 2. Adjust your channels (optional)
 
-You can:
-- Select individual fields independently.
-- Assign custom names to fields.
-- Specify measurement units.
-- Add more channels at any time.
+Everything is managed on the same **Channels** screen:
 
-Only selected fields will appear on the dashboard.
+- **Fields** — choose which fields of a channel appear on the dashboard and specify their measurement units.
+- **Disconnect** — remove a channel from the dashboard. It stays in the **Previously connected** list with its settings.
+- **Reconnect** — bring a previously connected channel back with one click.
+- **Forget** — permanently erase a previously connected channel, including its key, annotations and saved sessions.
+
+Press **Explore** to open the dashboard.
 
 ### 3. Explore your dashboard
 
@@ -70,9 +72,9 @@ Click any field card to open its detailed view in Channel Explorer.
 
 Channel Explorer is the main workspace for investigating historical sensor data.
 
-Each field opens with its last 30 days of recorded data. You can select a predefined period or specify a custom date and time range.
+![Explorer](docs/images/explorer.png)
 
-![Channel Explorer](docs/images/explorer.png)
+Each field opens with its last 30 days of recorded data. You can select a predefined period or specify a custom date and time range.
 
 ### Working with the chart
 
@@ -200,7 +202,7 @@ Four annotation categories are available:
 
 New annotations inherit the category and colour of the last saved annotation, making it easier to mark multiple related events.
 
-Annotations are saved automatically for each channel and field.
+Annotations are saved automatically for each channel and field. They are kept when you disconnect a channel and erased when you forget it.
 
 ---
 
@@ -244,8 +246,9 @@ ThingSpeak Data Explorer retrieves measurements directly from ThingSpeak using i
 - Public channels can be accessed without an API key.
 - Private channels require their Read API Key.
 - API keys remain in browser memory unless **Remember on this device** is enabled.
+- Disconnected channels keep their keys so they can be reconnected. Use **Forget** to erase a key.
 
-When this option is enabled, keys are saved in the browser and may be accessible to other users of the same browser profile. Use it only on a trusted device.
+When **Remember on this device** is enabled, keys are saved in the browser and may be accessible to other users of the same browser profile. Use it only on a trusted device.
 
 The application does not require you to upload your sensor datasets to another service.
 
@@ -274,4 +277,3 @@ Older measurements may be unavailable if the requested range exceeds the retriev
 **[Launch ThingSpeak Data Explorer](https://no3edev.github.io/Data-Exploration-Tool/)**
 
 The application runs directly in your browser. No installation is required.
-
