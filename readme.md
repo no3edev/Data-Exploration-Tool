@@ -14,16 +14,6 @@ Designed for environmental monitoring, weather stations, air quality measurement
 
 ## Features
 
-<<<<<<< HEAD
-**Channels**
-
-- Add any number of channels, each with its Channel ID and, if private, its Read API key
-- All fields start ticked; each channel's **Fields** button turns them on or off and edits units (guessed from field names)
-- **Disconnect** keeps a channel under **Previously connected**, with its key and choices, ready to **Reconnect**
-- **Forget** erases a channel, including its annotations and saved views
-- **Explore** opens the dashboard
-- Keys stay in memory unless **Remember on this device** is ticked
-=======
 - **Multiple channels** — connect and explore data from several ThingSpeak channels in one workspace.
 - **Sensor dashboard** — monitor selected fields with live values, trend indicators, historical summaries and connection status.
 - **Historical data exploration** — navigate through hours, days, weeks or any custom date and time range.
@@ -34,38 +24,16 @@ Designed for environmental monitoring, weather stations, air quality measurement
 - **Data export** — export raw measurements, processed data, statistics and annotations as JSON.
 
 ## Getting started
->>>>>>> e7e493981c26e54e300544eda6ec5a3c820b33cc
 
 ### 1. Connect your channels
 
-<<<<<<< HEAD
-- One strip per ticked field, grouped under each channel name
-- Value, change over the latest quarter of the trace, a trace on a time axis shared by the channel, and a min/mean/max range scale (last 50 readings)
-- Channel status (online, delayed or offline) from its newest reading, with a note on any field that differs
-- One request per channel, refreshed every 60 seconds or with the topbar button
-=======
 Open the application and enter your ThingSpeak Channel ID.
->>>>>>> e7e493981c26e54e300544eda6ec5a3c820b33cc
 
 For private channels, also enter the channel's **Read API Key**. Public channels do not require an API key.
 
 You can connect multiple channels and give each one a descriptive name.
 
-<<<<<<< HEAD
-**Analysis overlays** (toggleable, with parameter sliders)
-- Moving average (centred, configurable window)
-- Gaussian smoothing (configurable sigma)
-- Savitzky–Golay filter (window + polynomial degree)
-- Normalize to [0, 1] (right-hand axis)
-- Derivative dv/dt per second / minute / hour (right-hand axis)
-- Peak Detector (markers; prominence threshold is a percentage of the data’s range)
-- An ⓘ button beside each module explains how it is calculated
-- Click an annotation in the list to centre and highlight it
-- With raw data off, annotations follow the last analysis line switched on; peak and Min/Max markers are hidden
-- Min/Max markers — live horizontal reference lines for the visible range
-=======
 ![Connect channels](docs/images/connect.png)
->>>>>>> e7e493981c26e54e300544eda6ec5a3c820b33cc
 
 ### 2. Choose data fields
 
@@ -104,7 +72,7 @@ Channel Explorer is the main workspace for investigating historical sensor data.
 
 Each field opens with its last 30 days of recorded data. You can select a predefined period or specify a custom date and time range.
 
-![Explorer](docs/images/explorer.png)
+![Channel Explorer](docs/images/explorer.png)
 
 ### Working with the chart
 
@@ -122,149 +90,6 @@ Missing data intervals are preserved as gaps rather than being connected by misl
 
 Available presets:
 
-<<<<<<< HEAD
-Open the app and enter a Channel ID (shown on the channel's page on ThingSpeak). Private channels also need the channel's **Read** API key. Do not enter a User API key or a Write key.
-
-With **Remember on this device** ticked, the app opens straight on the dashboard next time. Saved keys, including those of disconnected channels, are readable by anyone using the same browser profile.
-
----
-
-## Adding analysis modules
-
-Create a file in `src/analysis/`, register it, then add one import to `src/analysis/index.js`. The module appears automatically in the sidebar with its sliders — nothing else changes.
-
-```js
-// src/analysis/exponentialSmooth.js
-import { register } from './registry.js';
-
-function exponentialSmooth(samples, { alpha }) {
-  let s = samples[0].v;
-  return samples.map((d) => {
-    s = alpha * d.v + (1 - alpha) * s;
-    return { t: d.t, v: s };
-  });
-}
-
-register('expsmooth', {
-  label:       'Exponential smooth',
-  description: 'Single exponential smoothing. Lower alpha = smoother.',
-  color:       '#f472b6',
-  dash:        '',
-  params: [
-    {
-      key: 'alpha', label: 'Alpha',
-      min: 0.01, max: 1, step: 0.01, defaultValue: 0.3,
-      fmt: (v) => v.toFixed(2),
-    },
-  ],
-  fn: exponentialSmooth,
-});
-```
-
-```js
-// src/analysis/index.js — add one line
-import './exponentialSmooth.js';
-```
-
-Every analysis module is a pure function: `(samples, params) => samples`. It can be unit-tested in Node with no browser.
-
----
-
-## Project structure
-
-```
-index.html                   Application shell
-style.css                    All styles (base tokens + component classes)
-README.md                    This file
-CHANGELOG.md                 Version history, grouped by Added / Changed / Fixed
-src/
-├── config.js                Polling constants
-├── router.js                Hash-based router (#connect / #dashboard / #channel/:id/:field)
-│
-├── utils/
-│   ├── events.js            Pub/sub event bus + EVENTS constant catalogue
-│   ├── series.js            Gap detection for drawing
-│   ├── format.js            Date, duration, number, unit, and trend formatters
-│   └── dom.js               Element helpers, throttleRaf, listen
-│
-├── data/
-│   ├── cache.js             LRU cache (in-memory + sessionStorage, 5 min TTL)
-│   ├── thingspeak.js        ThingSpeak REST API adapter with pagination
-│   ├── connections.js       Connected and past channels, keys and ticked fields
-│   └── session.js           Save/load/export session state
-│
-├── analysis/
-│   ├── registry.js          Plugin registry — register, run, runAll, defaultParams
-│   ├── movingAverage.js
-│   ├── gaussian.js
-│   ├── savitzkyGolay.js
-│   ├── normalize.js
-│   ├── derivative.js
-│   ├── peakDetector.js
-│   └── index.js             Imports all modules to trigger self-registration
-│
-├── chart/
-│   ├── ChartEngine.js       D3 SVG — scales, zoom, grid, axes, series, overlay layers
-│   ├── Brush.js             Overview timeline with bidirectional sync
-│   ├── Tooltip.js           Synchronized cursor, hairline, dots, floating panel
-│   ├── Annotations.js       Marker rendering, click-to-place, drag-to-move, click-to-edit
-│   └── MinMaxMarkers.js     Visible-range min/max reference lines
-│
-└── ui/
-    ├── ConnectScreen.js     Channels and their fields
-    ├── DateRangePicker.js   Preset strip + custom datetime inputs
-    ├── AnalysisPanel.js     Layer toggles and parameter sliders
-    ├── AnnotationEditor.js  Add/edit modal
-    ├── StatsPanel.js        Status bar — visible range statistics
-    ├── Dashboard.js         Field cards grouped by channel
-    └── Explorer.js          Page coordinator — wires all components together
-```
-
----
-
-## Architecture
-
-The codebase is split into five layers that never reach across each other:
-
-```
-utils/      Pure helpers — no DOM, no app logic
-data/       Network + storage — no DOM knowledge
-analysis/   Pure functions (samples, params) → samples
-chart/      D3 rendering — never imports UI or data modules
-ui/         The only layer that crosses boundaries
-```
-
-Cross-module communication goes through the event bus (`src/utils/events.js`). Neither emitter nor listener imports the other — both import only the bus.
-
-```js
-import { events, EVENTS } from '../utils/events.js';
-
-// Emit
-events.emit(EVENTS.RANGE_CHANGE, { start, end, preset });
-
-// Listen (returns unsubscribe function)
-const unsub = events.on(EVENTS.RANGE_CHANGE, ({ start, end }) => { ... });
-```
-
----
-
-## Browser support
-
-Requires a modern browser with ES module support (`type="module"`). Tested in Chrome 120+, Firefox 121+, Safari 17+.
-
-Not supported: IE11, pre-Chromium Edge.
-
----
-
-## ThingSpeak API limits
-
-| Limit | Value |
-|---|---|
-| Max results per request | 8,000 entries |
-| Free account rate limit | ~1 request / 15 s per channel |
-| Public channel | No API key required |
-| Private channel | Read API key, entered on the Channels screen |
-=======
 | Range | Description |
 |---|---|
 | 1h | Last hour |
@@ -273,7 +98,6 @@ Not supported: IE11, pre-Chromium Edge.
 | 7d | Last 7 days |
 | 30d | Last 30 days |
 | All | All available data |
->>>>>>> e7e493981c26e54e300544eda6ec5a3c820b33cc
 
 Custom start and end dates are also supported.
 
